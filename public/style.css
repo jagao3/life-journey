@@ -22,3 +22,7 @@
 .combat-card .statusline{min-height:24px;line-height:1.2}.combat-card.dead .statusline{opacity:.7}.event-log{font-weight:900;color:#7f285c;background:#f4d8ec;padding:2px 3px;border-radius:4px;margin:2px 0}
 .skill-button{min-height:80px}.skill-button small{font-size:11px}.skill-button:disabled{opacity:.52}
 @media(prefers-reduced-motion:reduce){.result-grid .monster{animation:none}}
+.transfer-panel{border:2px solid var(--navy);border-radius:10px;padding:15px;background:#f3ecd6;display:grid;gap:11px}
+.transfer-panel h3{font-size:17px}.transfer-panel p{font-size:13px}.transfer-buttons{display:flex;flex-wrap:wrap;gap:10px}.transfer-buttons .btn{flex:1;white-space:normal;font-size:13px}
+.transfer-file{border:2px dashed #7891ae;background:#eff4e8;border-radius:9px;padding:14px;display:grid;gap:9px}
+.transfer-file input{max-width:100%;font-size:13px}.form details{border:1px solid #bdb8a8;border-radius:6px;padding:10px;background:#f3ecd6}.form details summary{cursor:pointer;font-weight:bold;font-size:13px}.form details label{margin-top:9px}

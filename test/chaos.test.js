@@ -59,7 +59,7 @@ test('全世界異変が動作し表示される・逆転世界の行動順',()=
 });
 test('ボスの第二形態は一度だけ発動、致死ダメージなら即勝利',()=>{
  const a=make('勇者',{spd:250,skills:[skill('damage','enemy',500)]}),boss={...make('ボス',{spd:5}),boss:true};
- const b=btl([a],[boss],'boss');act(b,0,1,'1-0');const t=b.sides[1].mons[0];assert.equal(t.phase,2);assert.ok(t.shield>0);const buff=t.atkBuff; b.actor='0-0';b.sides[0].mons[0].cooldowns={};act(b,0,0,'1-0');assert.equal(t.atkBuff,buff);
+ const b=btl([a],[boss],'boss');act(b,0,1,'1-0');const t=b.sides[1].mons[0];assert.equal(t.phase,2);assert.ok(t.shield>0);const buff=t.atkBuff; b.actor='0-0';b.sides[0].mons[0].cooldowns={};controlled(()=>act(b,0,0,'1-0'));assert.equal(t.atkBuff,buff);
  const lethal=btl([{...a,atk:1000}],[boss],'boss');act(lethal,0,0,'1-0');assert.equal(lethal.winner,0);
 });
 test('全25種類の技を実際に使用できる（対象がいる場合）',()=>{

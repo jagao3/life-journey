@@ -12,13 +12,13 @@ const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=n
 const PORT=Number(process.env.PORT||3000);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 function send(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));}
-async function body(req){let content='';for await(const chunk of req){content+=chunk;if(content.length>(req.url==='/api/restore'?640000:16000))throw fail('リクエストが大きすぎます',413);}try{return content?JSON.parse(content):{};}catch{throw fail('JSON形式が不正です');}}
+async function body(req){let content='';for await(const chunk of req){content+=chunk;if(content.length>(['/api/restore','/api/transfer/import'].includes(new URL(req.url,'http://localhost').pathname)?700000:16000))throw fail('リクエストが大きすぎます',413);}try{return content?JSON.parse(content):{};}catch{throw fail('JSON形式が不正です');}}
 function current(u){const id=active.get(u.id);return id?matches.get(id):null;}
 function assertIdle(u){if(locks.has(u.id))throw fail('処理中です。しばらくお待ちください',409);if(current(u)?.status==='active')throw fail('対戦中は変更できません',409);}
 function removeWait(u){queue.delete(u.id);for(const [code,r] of rooms)if(r.user.id===u.id)rooms.delete(code);}
 function state(u,token){
   const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.0'};
+  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.1',backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
 }
 const getTeam=u=>u.party.map(id=>u.box.find(m=>m.id===id)).filter(Boolean).slice(0,5);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
@@ -71,6 +71,16 @@ const server=http.createServer(async(req,res)=>{
       return send(res,200,{token,...state(user,token)});
     }
     const token=String(req.headers.authorization||'').replace(/^Bearer /,'');
+    // A transfer opens the same account, not a second copy. Already saved server data always wins.
+    if(p==='/api/transfer/import'&&req.method==='POST'){
+      throttle(ip(req),guestRates,30,3600000);const d=await body(req);
+      if(d.format!=='monster-forge-transfer-v1'||!/^[0-9a-f]{64}$/.test(token))throw fail('引き継ぎファイルの形式が不正です');
+      const existing=store.byToken(token);
+      const restored=existing||store.restore(token,d.backup);
+      if(!restored)throw fail('引き継げませんでした。元と同じSAVE_SECRETが設定されているか、署名付きのファイルか確認してください。',401);
+      seen.set(restored.id,Date.now());
+      return send(res,200,{...state(restored,token),restored:!existing});
+    }
     if(p==='/api/restore'&&req.method==='POST'){
       throttle(ip(req),guestRates,15,3600000);const d=await body(req);
       const restored=store.restore(token,d.backup);
@@ -80,6 +90,11 @@ const server=http.createServer(async(req,res)=>{
     const u=store.byToken(token);if(!u)throw fail('セーブデータに接続できません。新しく開始するか、保存先を確認してください',401);
     seen.set(u.id,Date.now());throttle(u.id,rates,300,60000);
     if(req.method==='GET'&&p==='/api/state')return send(res,200,state(u,token));
+    if(req.method==='GET'&&p==='/api/transfer/export'){
+      if(locks.has(u.id))throw fail('生成中のため保存できません。完了後に再度お試しください',409);
+      const b=current(u);if(b)settle(b);
+      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'2.1.0',token,backup:store.backup(token),exportedAt:new Date().toISOString(),playerName:u.name});
+    }
     if(req.method==='GET'&&p==='/api/battle'){
       const b=current(u);if(!b)throw fail('対戦が見つかりません',404);settle(b);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u),backup:b.status==='finished'?store.backup(token):null});
     }
