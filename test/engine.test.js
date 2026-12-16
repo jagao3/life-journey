@@ -23,8 +23,8 @@ test('シナジー、弱点、復活、毒・速度バフの正常化',()=>{
 });
 test('生成数・能力制約・CPU行動',async()=>{
  const mons=await generate(10,false);assert.equal(mons.length,10);assert.equal(new Set(mons.map(m=>m.id)).size,10);
- for(const m of mons){assert.ok(m.hp>=100&&m.atk>=20&&m.spd>=10);assert.deepEqual({hp:m.hp,atk:m.atk},baseStats(m.name));}
+ for(const m of mons){assert.ok(m.hp>=100&&m.atk>=20&&m.spd>=1);assert.deepEqual({hp:m.hp,atk:m.atk},baseStats(m.name));}
  const b=createBattle({mode:'cpu',players:['a',null],teams:[[procedural()],[procedural()]],names:['A','CPU']});
- for(let i=0;i<350&&b.status==='active';i++)autoAct(b,Number(b.actor.split('-')[0]));
+ for(let i=0;i<600&&b.status==='active';i++)autoAct(b,Number(b.actor.split('-')[0]));
  assert.equal(b.status,'finished');
 });

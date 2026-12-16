@@ -12,13 +12,13 @@ const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=n
 const PORT=Number(process.env.PORT||3000);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 function send(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));}
-async function body(req){let content='';for await(const chunk of req){content+=chunk;if(content.length>(req.url==='/api/restore'?260000:16000))throw fail('リクエストが大きすぎます',413);}try{return content?JSON.parse(content):{};}catch{throw fail('JSON形式が不正です');}}
+async function body(req){let content='';for await(const chunk of req){content+=chunk;if(content.length>(req.url==='/api/restore'?640000:16000))throw fail('リクエストが大きすぎます',413);}try{return content?JSON.parse(content):{};}catch{throw fail('JSON形式が不正です');}}
 function current(u){const id=active.get(u.id);return id?matches.get(id):null;}
 function assertIdle(u){if(locks.has(u.id))throw fail('処理中です。しばらくお待ちください',409);if(current(u)?.status==='active')throw fail('対戦中は変更できません',409);}
 function removeWait(u){queue.delete(u.id);for(const [code,r] of rooms)if(r.user.id===u.id)rooms.delete(code);}
 function state(u,token){
   const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'1.0'};
+  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.0'};
 }
 const getTeam=u=>u.party.map(id=>u.box.find(m=>m.id===id)).filter(Boolean).slice(0,5);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
@@ -59,7 +59,7 @@ const server=http.createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost'),p=url.pathname;
     if(p==='/health')return send(res,200,{ok:true});
     if(!p.startsWith('/api/')){
-      const file=files.get(p)||(/^\/art\/[0-7]\.webp$/.test(p)?p.slice(1):null);
+      const file=files.get(p)||(/^\/art\/(?:[0-9]|1[0-5])\.webp$/.test(p)?p.slice(1):null);
       if(!file||!['GET','HEAD'].includes(req.method)){res.writeHead(404);return res.end('Not found');}
       const out=path.join(root,'public',file);
       res.writeHead(200,{'Content-Type':types[path.extname(out)],'Cache-Control':file.endsWith('.webp')?'public, max-age=86400':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"});

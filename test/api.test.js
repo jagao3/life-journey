@@ -13,10 +13,11 @@ test('API: 初回10連・上限50・削除・オンライン対戦・ボス報�
  const db=new Store(dir);
  const strong=db.create('ボス検証');
  strong.user.initial=false;strong.user.tickets=0;
- strong.user.box=[{...procedural(),hp:100000,atk:100000,spd:9999,skills:[]}];strong.user.party=[strong.user.box[0].id];
+ strong.user.box=[{...procedural(),hp:100000,atk:100000,spd:9999,passive:{type:'none',power:0,name:'なし',description:'なし'},passives:[],skills:[]}];strong.user.party=[strong.user.box[0].id];
  const full=db.create('BOX検証');full.user.initial=false;full.user.box=Array.from({length:50},procedural);full.user.tickets=2;full.user.party=[full.user.box[0].id];db.save();
  const port=31350+Math.floor(Math.random()*1000);
- const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:String(port),DATA_DIR:dir,OPENAI_API_KEY:''},stdio:['ignore','pipe','pipe']});
+ const seeded='let s=7631;Math.random=()=>((s=(Math.imul(s,1664525)+1013904223)>>>0)/4294967296);';
+ const child=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(seeded),'server.js'],{env:{...process.env,PORT:String(port),DATA_DIR:dir,OPENAI_API_KEY:''},stdio:['ignore','pipe','pipe']});
  try{
   const ready=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('server exited');})]);assert.match(String(ready[0]),/running/);
   async function req(p,token='',body){
