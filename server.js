@@ -6,12 +6,13 @@ import {randomBytes} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {Store,publicUser,BOX_LIMIT} from './lib/store.js';
-import {generate,procedural,clean} from './lib/generator.js';
+import {generate,procedural,clean,catalogPreview} from './lib/generator.js';
 import {createBattle,battleView,act,autoAct,finish} from './lib/battle.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url)), store=new Store();
 const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=new Map(),seen=new Map(),rates=new Map(),guestRates=new Map(),cpuDue=new Map();
 let importing=false;
+const catalog=catalogPreview();
 const PORT=Number(process.env.PORT||3000);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 function send(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));}
@@ -24,11 +25,11 @@ function state(u,token){
   if(u.pending.length&&u.boxCount<BOX_LIMIT&&!locks.has(u.id)&&current(u)?.status!=='active'){store.tx(()=>{flushPending(u);store.save(u);});}
   const backup=store.backup(token);
   const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.2',backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
+  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'3.0',catalogCount:catalog.length,backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
 }
 const getTeam=u=>store.team(u);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
-function registerBattle(b){matches.set(b.id,b);for(const id of b.players)if(id)active.set(id,b.id);return b;}
+function registerBattle(b){matches.set(b.id,b);for(const id of b.players)if(id)active.set(id,b.id);settle(b);return b;}
 function startPvp(a,c){
   a=store.byId(a.id);c=store.byId(c.id);
   const ta=ensureParty(a),tc=ensureParty(c);removeWait(a);removeWait(c);
@@ -86,7 +87,7 @@ const server=http.createServer(async(req,res)=>{
       if(d.format!=='monster-forge-transfer-v1'||!/^[0-9a-f]{64}$/.test(token))throw fail('引き継ぎファイルの形式が不正です');
       const existing=store.byToken(token);
       const restored=existing||store.restore(token,d.backup);
-      if(!restored)throw fail('引き継げませんでした。元と同じSAVE_SECRETが設定されているか、署名付きのファイルか確認してください。',401);
+      if(!restored){if(!d.backup)throw fail('このファイルには復元データがありません（backup:null）。元のサーバーに保存データが残っている場合のみ接続できます。',401);throw fail('署名付きデータを復元できません。保存時と同じSAVE_SECRETが設定されているか確認してください。',401);}
       seen.set(restored.id,Date.now());
       return send(res,200,{...state(restored,token),restored:!existing});
     }
@@ -109,12 +110,13 @@ const server=http.createServer(async(req,res)=>{
     }
     let u=store.byToken(token);if(!u)throw fail('セーブデータに接続できません。新しく開始するか、保存先を確認してください',401);
     seen.set(u.id,Date.now());throttle(u.id,rates,300,60000);
+    if(req.method==='GET'&&p==='/api/catalog')return send(res,200,{count:catalog.length,cards:catalog});
     if(req.method==='GET'&&p==='/api/state')return send(res,200,state(u,token));
     if(req.method==='GET'&&p==='/api/transfer/export'){
       if(locks.has(u.id))throw fail('生成中のため保存できません。完了後に再度お試しください',409);
       const b=current(u);if(b)settle(b);
       const backup=store.backup(token);
-      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'2.2.0',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
+      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'3.0.0',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
     }
     if(req.method==='GET'&&p==='/api/transfer/download'){
       if((process.env.SAVE_SECRET||'').length<32)throw fail('SAVE_SECRETを設定してください');

@@ -1,13 +1,14 @@
 const app=document.querySelector('#app'),modalRoot=document.querySelector('#modal-root'),nav=document.querySelector('#nav'),account=document.querySelector('#account'),toastEl=document.querySelector('#toast');
 let token=localStorage.getItem('mf-token')||'',state=null,battle=null,page='home',busy=false,modal=null,selectedSkill=0,selectedTarget=null,lastVersion=-1,filter='',sort='new',lastToast=0,lastErrorAt=0,polling=false,requesting=false;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let catalog=null,catalogPage=1,catalogFilter='',catalogLoading=false;
 const art=m=>'/art/'+Math.max(0,Math.min(15,Number(m?.art)||0))+'.webp';
 const traits=m=>Array.isArray(m.passives)?m.passives:m.passive&&m.passive.type!=='none'?[m.passive]:[];
 const rank=m=>['通常','異常','禁忌'].includes(m.rank)?m.rank:'通常';
 const rankClass=m=>rank(m)==='禁忌'?'forbidden':rank(m)==='異常'?'mutated':'normal';
 const rankScore=m=>({通常:0,異常:1,禁忌:2}[rank(m)]);
 const rankBadge=m=>'<span class="badge rank '+rankClass(m)+'">'+rank(m)+'</span>';
-const navItems=[['home','ホーム'],['summon','ガチャ'],['box','BOX'],['party','編成'],['lobby','対戦']];
+const navItems=[['home','ホーム'],['summon','ガチャ'],['box','BOX'],['catalog','図鑑'],['party','編成'],['lobby','対戦']];
 const me=()=>state?.user;
 const BOX_LIMIT=200000,fmt=n=>Number(n||0).toLocaleString('ja-JP'),boxCount=()=>me()?.boxCount??me()?.box?.length??0;
 const staleKey=()=> 'mf-backup-stale-'+token;
@@ -55,15 +56,15 @@ function htmButton(text,action,cls='',extra=''){return '<button class="btn '+cls
 function empty(text,desc='',button=''){return '<div class="panel empty-box"><h2>'+text+'</h2><p class="muted">'+desc+'</p>'+button+'</div>';}
 function card(m,actions='',extra=''){
   const inParty=me()?.party.includes(m.id),els=m.elements?.length?m.elements:['無属性'];
-  return '<article class="monster '+rankClass(m)+' '+(inParty?'selected':'')+'"><img class="portrait" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="monster-top">'+rankBadge(m)+els.map(e=>'<span class="badge el">'+esc(e)+'</span>').join('')+(inParty?'<span class="badge party">編成中</span>':'')+extra+'</div><div class="monster-body"><div class="monster-name">'+esc(m.name)+'</div><div class="numstats"><div><small>HP</small>'+num(m.hp)+'</div><div><small>ATK</small>'+num(m.atk)+'</div><div><small>SPD</small>'+num(m.spd)+'</div></div>'+ (actions?'<div class="monster-actions">'+actions+'</div>':'')+'</div></article>';
+  return '<article class="monster '+rankClass(m)+' '+(inParty?'selected':'')+'"><img class="portrait" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="monster-top">'+rankBadge(m)+els.map(e=>'<span class="badge el">'+esc(e)+'</span>').join('')+(inParty?'<span class="badge party">編成中</span>':'')+(m.catalogId?'<span class="badge catalog-badge">'+esc(m.catalogId)+'</span>':'')+extra+'</div><div class="monster-body"><div class="monster-name">'+esc(m.name)+'</div><div class="numstats"><div><small>HP</small>'+num(m.hp)+'</div><div><small>ATK</small>'+num(m.atk)+'</div><div><small>SPD</small>'+num(m.spd)+'</div></div>'+ (actions?'<div class="monster-actions">'+actions+'</div>':'')+'</div></article>';
 }
 const detailBtn=m=>htmButton('詳細','detail','small','data-id="'+esc(m.id)+'"');
 function partyMini(){let arr=userParty();return '<div class="party-strip">'+Array.from({length:5},(_,i)=>arr[i]?'<img class="party-mini" src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'" title="'+esc(arr[i].name)+'">':'<div class="party-mini empty">+</div>').join('')+'</div>';}
 function renderHome(){
-  const u=me();return '<section class="hero dark-panel"><div class="hero-copy"><h1>MONSTER<br><span>FORGE!</span></h1><div class="chaos-edition">CHAOS EDITION · VER.2.2</div><p>何が起こるか、誰にも分からない。日用品も概念もモンスターに変貌し、戦闘中には世界の法則まで歪む。</p><div class="hero-actions">'+htmButton(u.initial?'無料10連ガチャ':'ガチャを引く','to-summon','primary large')+htmButton('対戦する','to-lobby','mint large')+'</div></div><div class="hero-art"><img class="showcase" src="/art/9.webp" alt="冷蔵庫狼"><img class="showcase" src="/art/8.webp" alt="時空竜"><img class="showcase" src="/art/12.webp" alt="領収書の幽霊"></div></section><div class="home-bottom"><section class="panel"><div class="spread"><h2>バトルメニュー</h2><span class="muted">勝利条件：相手の全滅</span></div><div class="mode-grid"><button class="mode-tile" data-action="to-lobby"><em>⚔</em><strong>オンライン対戦</strong><small>全国の召喚士とバトル</small></button><button class="mode-tile" data-action="start-boss"><em>♜</em><strong>ランダムボス戦</strong><small>勝利でチケット3枚</small></button><button class="mode-tile" data-action="start-cpu"><em>✦</em><strong>CPU対戦</strong><small>パーティーを試す</small></button></div></section><section class="panel"><div class="spread"><h2>パーティー</h2>'+htmButton('編成','to-party','small')+'</div>'+partyMini()+'<div class="stats-list"><div class="stat"><small>所持数</small><strong>'+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'</strong></div><div class="stat"><small>ボス討伐</small><strong>'+u.stats.bossWins+'</strong></div></div></section></div>';
+  const u=me();return (!state.backupEnabled?'<div class="notice backup-warning"><strong>復元用バックアップが無効です。</strong> サーバーデータが消えると引き継げません。'+htmButton('保存設定','settings','small')+'</div>':'')+'<section class="hero dark-panel"><div class="hero-copy"><h1>MONSTER<br><span>FORGE!</span></h1><div class="chaos-edition">PARADOX EDITION · VER.3.0</div><p>384種の図鑑カードと自由生成の異界個体。条件、確率、対象、連鎖効果が絡み合う大崩壊バトル。</p><div class="hero-actions">'+htmButton(u.initial?'無料10連ガチャ':'ガチャを引く','to-summon','primary large')+htmButton('対戦する','to-lobby','mint large')+htmButton('図鑑を見る','to-catalog','blue')+'</div></div><div class="hero-art"><img class="showcase" src="/art/9.webp" alt="冷蔵庫狼"><img class="showcase" src="/art/8.webp" alt="時空竜"><img class="showcase" src="/art/12.webp" alt="領収書の幽霊"></div></section><div class="home-bottom"><section class="panel"><div class="spread"><h2>バトルメニュー</h2><span class="muted">勝利条件：相手の全滅</span></div><div class="mode-grid"><button class="mode-tile" data-action="to-lobby"><em>⚔</em><strong>オンライン対戦</strong><small>全国の召喚士とバトル</small></button><button class="mode-tile" data-action="start-boss"><em>♜</em><strong>ランダムボス戦</strong><small>勝利でチケット3枚</small></button><button class="mode-tile" data-action="start-cpu"><em>✦</em><strong>CPU対戦</strong><small>パーティーを試す</small></button></div></section><section class="panel"><div class="spread"><h2>パーティー</h2>'+htmButton('編成','to-party','small')+'</div>'+partyMini()+'<div class="stats-list"><div class="stat"><small>所持数</small><strong>'+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'</strong></div><div class="stat"><small>ボス討伐</small><strong>'+u.stats.bossWins+'</strong></div></div></section></div>';
 }
 function renderSummon(){
- const u=me();return title('モンスター召喚','召喚チケットを使い、異常・禁忌の個体を引き当てよう。')+'<div class="summon-layout"><section class="summon-art"><img src="/art/14.webp" alt="楽器の機械獣"><img src="/art/10.webp" alt="虹色の怪鳥"><img src="/art/15.webp" alt="宇宙麺蛇"><b>CHAOS GATE</b></section><section class="panel summon-controls"><h2>'+(u.initial?'最初の召喚':'召喚ゲート')+'</h2>'+ (u.initial?'<div class="notice">初回は10体を無料で召喚できます。最初の5体は自動的にパーティーへ編成されます。</div>':'')+'<div class="counter"><span>🎟 所持チケット</span><strong class="big-number">'+u.tickets+'</strong><span>枚</span></div>'+htmButton(u.initial?'初回無料 10連召喚':'10連召喚 · 10枚','summon','primary large','data-count="10" '+(u.tickets<10||busy?'disabled':''))+htmButton('1回召喚 · 1枚','summon','mint large','data-count="1" '+(u.tickets<1||u.initial||busy?'disabled':''))+'<div class="muted">BOX '+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'　｜　同名でも異なる技・特性が生成されます。最大6技・3特性。</div><p class="source-note">生成方式：'+(state.aiEnabled?'生成AI（通信失敗・上限時はローカル生成）':'ローカルランダム生成（AI未設定）')+'</p>'+ (u.tickets<1?htmButton('ボス戦でチケットを獲得','start-boss','blue'):'')+'</section></div>';
+ const u=me();return title('モンスター召喚','召喚チケットを使い、異常・禁忌の個体を引き当てよう。')+'<div class="summon-layout"><section class="summon-art"><img src="/art/14.webp" alt="楽器の機械獣"><img src="/art/10.webp" alt="虹色の怪鳥"><img src="/art/15.webp" alt="宇宙麺蛇"><b>CHAOS GATE</b></section><section class="panel summon-controls"><h2>'+(u.initial?'最初の召喚':'召喚ゲート')+'</h2>'+ (u.initial?'<div class="notice">初回は10体を無料で召喚できます。最初の5体は自動的にパーティーへ編成されます。</div>':'')+'<div class="counter"><span>🎟 所持チケット</span><strong class="big-number">'+u.tickets+'</strong><span>枚</span></div>'+htmButton(u.initial?'初回無料 10連召喚':'10連召喚 · 10枚','summon','primary large','data-count="10" '+(u.tickets<10||busy?'disabled':''))+htmButton('1回召喚 · 1枚','summon','mint large','data-count="1" '+(u.tickets<1||u.initial||busy?'disabled':''))+'<div class="muted">BOX '+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'　｜　図鑑384種＋自由生成。最大6技・3特性。多段効果と条件付き特性が出現します。</div><p class="source-note">生成方式：'+(state.aiEnabled?'生成AI（通信失敗・上限時はローカル生成）':'ローカルランダム生成（AI未設定）')+'</p>'+ (u.tickets<1?htmButton('ボス戦でチケットを獲得','start-boss','blue'):'')+'</section></div>';
 }
 function filtered(){
  let mons=[...me().box];if(filter)mons=mons.filter(m=>[m.name,m.species,rank(m),...m.elements,...m.words,...traits(m).map(x=>x.name),...m.skills.map(x=>x.name)].join(' ').includes(filter));if(sort==='rank')mons.sort((a,b)=>rankScore(b)-rankScore(a)||b.created-a.created);else if(sort==='atk')mons.sort((a,b)=>b.atk-a.atk);else if(sort==='hp')mons.sort((a,b)=>b.hp-a.hp);else if(sort==='spd')mons.sort((a,b)=>b.spd-a.spd);else mons.reverse();return mons;
@@ -73,6 +74,19 @@ function gridCards(isParty){
  const u=me();return currentItems().map(m=>{const inc=u.party.includes(m.id);let btn=isParty?htmButton(inc?'外す':'編成する','toggle-party',inc?'danger small':'mint small','data-id="'+esc(m.id)+'" '+(!inc&&u.party.length>=5?'disabled':'')):htmButton('削除','confirm-delete','danger small','data-id="'+esc(m.id)+'"');return card(m,detailBtn(m)+btn);}).join('')||'<p class="muted">該当するモンスターがいません。</p>';
 }
 function renderBox(){return title('モンスターBOX','取得したモンスターの確認・管理', '<div class="ticket-count">所持 '+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'</div>')+(boxCount()?toolbar()+'<div id="box-pager">'+pager()+'</div><div id="monster-grid" class="grid-mon">'+gridCards(false)+'</div>':empty('まだモンスターがいません','まずは無料10連ガチャを引きましょう。',htmButton('ガチャへ','to-summon','primary')));}
+function catalogFiltered(){const q=catalogFilter.trim().toLowerCase();return (catalog||[]).filter(c=>[c.id,c.name,c.species,c.element,c.weakness,c.signature,c.description].join(' ').toLowerCase().includes(q));}
+function catalogCards(){const rows=catalogFiltered(),pages=Math.max(1,Math.ceil(rows.length/24));catalogPage=Math.min(pages,Math.max(1,catalogPage));
+ return '<div class="box-pager">'+htmButton('前へ','catalog-prev','small',catalogPage<=1?'disabled':'')+'<span>'+catalogPage+' / '+pages+' ページ · '+rows.length+'種</span>'+htmButton('次へ','catalog-next','small',catalogPage>=pages?'disabled':'')+'</div><div class="catalog-grid">'+rows.slice((catalogPage-1)*24,catalogPage*24).map(c=>'<article class="catalog-card panel"><div class="spread"><span class="catalog-icon">'+esc(c.icon)+'</span><span class="badge">'+esc(c.id)+'</span></div><h3>'+esc(c.name)+'</h3><div class="row"><span class="badge el">'+esc(c.element)+'</span><span class="muted">弱点 '+esc(c.weakness)+'</span></div><div class="numstats"><div><small>HP</small>'+c.hp+'</div><div><small>ATK</small>'+c.atk+'</div></div><div class="signature"><b>'+esc(c.signature)+'</b><small>'+esc(c.description)+'</small></div></article>').join('')+'</div>'+(rows.length?'':'<div class="panel empty-box">該当するカードがありません。</div>');
+}
+function renderCatalog(){
+ return title('異界カード図鑑','固定384種。属性・弱点・技・特性などは個体によって変異。自由生成のモンスターも登場。','<span class="ticket-count">'+(catalog?.length||state?.catalogCount||384)+' 種</span>')+
+ '<section class="panel catalog-search"><input class="text-input" id="catalog-filter" type="search" placeholder="名前・属性・技名・図鑑番号で検索" value="'+esc(catalogFilter)+'"></section><div id="catalog-content">'+(catalog?catalogCards():catalogLoading?'<div class="loading-page"><div class="spinner"></div><p>図鑑を読み込み中…</p></div>':htmButton('図鑑を読み込む','reload-catalog','primary'))+'</div>';
+}
+async function loadCatalog(){
+ if(page!=='catalog'||catalog||catalogLoading)return;catalogLoading=true;render();
+ try{const r=await api('catalog');catalog=r.cards;catalogPage=1;}catch(e){toast(e.message,true);}finally{catalogLoading=false;if(page==='catalog')render();}
+}
+function paintCatalog(){const el=document.querySelector('#catalog-content');if(el&&catalog)el.innerHTML=catalogCards();}
 function renderParty(){
  const arr=userParty(),u=me();
  const syn=arr.flatMap(m=>traits(m).filter(p=>['ally_element','ally_species','same_name'].includes(p.type)).map(p=>{let count=arr.filter(x=>x.id!==m.id&&(p.type==='ally_element'?x.elements.includes(p.value):p.type==='ally_species'?x.species===p.value:x.name===m.name)).length;return esc(m.name)+'：'+esc(p.name)+'　'+count+'体対象（ATK +'+count*p.power+'）';}));
@@ -103,12 +117,12 @@ function renderBattle(){
  return '<div class="battle-ui"><div class="battle-main"><div class="battle-head"><h1>'+({boss:'BOSS BATTLE',pvp:'ONLINE BATTLE',cpu:'CPU BATTLE'}[b.mode])+'</h1><span class="round">ROUND '+b.round+'</span>'+ (b.status==='active'?htmButton('降参','confirm-forfeit','small danger'):'')+'</div>'+chaosBanner+'<section class="arena-field">'+sides[0]+'<div class="center-turn"><div><strong>'+esc(actor?.name||'対戦終了')+'</strong>　<small>'+(b.status==='finished'?'結果確定':b.isTurn?'あなたの行動':'相手の行動')+'</small></div><strong id="countdown">'+(b.status==='active'?Math.max(0,Math.ceil((b.deadline-Date.now())/1000))+'s':'')+'</strong></div>'+sides[1]+'</section>'+actions+'</div><aside class="battle-side"><section class="panel" style="padding:13px"><div class="spread"><h3>行動順</h3><small>'+ (phenomenon.key==='reverse'?'逆順':phenomenon.key==='shuffle'?'乱順':'SPD')+'</small></div><div class="order-list">'+order+'</div></section><section class="panel" style="padding:13px"><h3>バトルログ</h3><div class="logbox" id="logbox">'+b.logs.map(x=>'<div class="'+(x.startsWith('【')?'event-log':'')+'">'+esc(x)+'</div>').join('')+'</div></section></aside></div>';
 }
 function renderLogin(error=''){
- page='login';renderHeader();app.innerHTML='<section class="panel login"><img src="/art/8.webp" alt="時空竜"><h1>MONSTER FORGE!</h1><div class="chaos-edition">CHAOS EDITION · VER.2.2</div><p>プレイヤー名を入力して冒険を始めましょう。</p>'+(error?'<div class="notice">'+esc(error)+'</div>':'')+'<label>プレイヤー名<input class="text-input" id="new-name" maxlength="20" placeholder="召喚士" value="召喚士"></label>'+htmButton('ゲームを始める','create-guest','primary large')+htmButton('以前のデータを引き継ぐ','show-import','mint large')+(token?htmButton('このブラウザの旧データを書き出す','export-cached','small'):'')+'<p class="muted">ゲームの更新や端末変更時は、引き継ぎファイルを使用できます。</p></section>';
+ page='login';renderHeader();app.innerHTML='<section class="panel login"><img src="/art/8.webp" alt="時空竜"><h1>MONSTER FORGE!</h1><div class="chaos-edition">PARADOX EDITION · VER.3.0</div><p>プレイヤー名を入力して冒険を始めましょう。</p>'+(error?'<div class="notice">'+esc(error)+'</div>':'')+'<label>プレイヤー名<input class="text-input" id="new-name" maxlength="20" placeholder="召喚士" value="召喚士"></label>'+htmButton('ゲームを始める','create-guest','primary large')+htmButton('以前のデータを引き継ぐ','show-import','mint large')+(token?htmButton('このブラウザの旧データを書き出す','export-cached','small'):'')+'<p class="muted">ゲームの更新や端末変更時は、引き継ぎファイルを使用できます。</p></section>';
 }
 function render(){
  if(!me())return renderLogin();
  renderHeader();
- const screens={home:renderHome,summon:renderSummon,box:renderBox,party:renderParty,lobby:renderLobby,waiting:renderWaiting,battle:renderBattle};
+ const screens={home:renderHome,summon:renderSummon,box:renderBox,catalog:renderCatalog,party:renderParty,lobby:renderLobby,waiting:renderWaiting,battle:renderBattle};
  app.innerHTML=(screens[page]||renderHome)();
  if(page==='battle'){const log=document.querySelector('#logbox');if(log)log.scrollTop=log.scrollHeight;}
 }
@@ -117,8 +131,8 @@ function navigate(p){
  if(page==='waiting'&&p!=='waiting'){toast('マッチングをキャンセルしてから移動してください',true);return;}
  if(me()?.pending.length){showOverflow();return;}
  if(!state)return;
- if(page==='battle'&&battle?.status==='finished'&&p!=='battle'){void run(async()=>{updateState(await api('leave',{}));battle=null;page=p;filter='';sort='new';render();void loadBox();});return;}
- page=p;filter='';sort='new';resetBox();render();void loadBox();window.scrollTo({top:0});
+ if(page==='battle'&&battle?.status==='finished'&&p!=='battle'){void run(async()=>{updateState(await api('leave',{}));battle=null;page=p;filter='';sort='new';render();void loadBox();void loadCatalog();});return;}
+ page=p;filter='';sort='new';resetBox();render();void loadBox();void loadCatalog();window.scrollTo({top:0});
 }
 function showModal(title,content,wide=false,closeable=true){
  modalRoot.innerHTML='<div class="modal-shade"><section class="modal '+(wide?'wide':'')+'" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><div class="modal-head"><h2>'+title+'</h2>'+(closeable?'<button class="close" data-action="close-modal" aria-label="閉じる">×</button>':'')+'</div>'+content+'</section></div>';
@@ -131,7 +145,7 @@ function downloadTransfer(data){
 }
 function showSettings(){
  modal='settings';
- showModal('プレイヤー設定','<div class="form"><label>プレイヤー名<input id="rename" class="text-input" maxlength="20" value="'+esc(me().name)+'"></label>'+htmButton('名前を保存','rename','primary')+'<section class="transfer-panel"><div class="spread"><h3>セーブデータ引き継ぎ</h3><span class="badge '+(state.backupEnabled?'party':'new')+'">'+(state.backupEnabled?'署名付き保存 有効':'サーバー内保存のみ')+'</span></div><p>モンスター、チケット、編成、戦績をファイルに保存し、同じアカウントで再開できます。</p><div class="transfer-buttons">'+htmButton('引き継ぎファイルを保存','export-transfer','mint')+htmButton('引き継ぎファイルを読み込み','show-import','blue')+'</div><p class="muted">'+(state.backupEnabled?'同じSAVE_SECRETが設定されていれば、サーバーデータが消えても保存時点の内容を復元できます。'+(state.autoBackupAvailable===false?' 大量のBOXはブラウザに自動バックアップできません。こまめに引き継ぎファイル（.mfsave）を保存してください。':'')+'':'SAVE_SECRET未設定のため、ファイルは現存するサーバーデータへの接続にのみ使えます。サーバー消失後の復元はできません。')+'</p><div class="notice">引き継ぎファイルにはアカウントの接続キーが含まれます。他人に渡さないでください。</div></section></div>');
+ showModal('プレイヤー設定','<div class="form"><label>プレイヤー名<input id="rename" class="text-input" maxlength="20" value="'+esc(me().name)+'"></label>'+htmButton('名前を保存','rename','primary')+'<section class="transfer-panel"><div class="spread"><h3>セーブデータ引き継ぎ</h3><span class="badge '+(state.backupEnabled?'party':'new')+'">'+(state.backupEnabled?'署名付き保存 有効':'サーバー内保存のみ')+'</span></div><p>モンスター、チケット、編成、戦績をファイルに保存し、同じアカウントで再開できます。</p><div class="transfer-buttons">'+(state.backupEnabled?htmButton('復元用バックアップを保存','export-transfer','mint'):htmButton('接続情報のみ保存','export-connection','blue'))+htmButton('引き継ぎファイルを読み込み','show-import','blue')+'</div><p class="muted">'+(state.backupEnabled?'同じSAVE_SECRETが設定されていれば、サーバーデータが消えても保存時点の内容を復元できます。'+(state.autoBackupAvailable===false?' 大量のBOXはブラウザに自動バックアップできません。こまめに引き継ぎファイル（.mfsave）を保存してください。':'')+'':'【復元用バックアップ無効】管理者がRenderのSAVE_SECRET（32文字以上）を設定するまで完全保存はできません。接続情報のみではサーバーデータ消失後に復元できません。')+'</p><div class="notice">引き継ぎファイルにはアカウントの接続キーが含まれます。他人に渡さないでください。</div></section></div>');
 }
 function showTransferImport(){
  if(page==='battle'||page==='waiting'){toast('対戦・マッチング画面を終了してから引き継いでください',true);return;}
@@ -144,7 +158,7 @@ async function importTransfer(){
  let data,stream=false;
  if(file){
   if(file.name.toLowerCase().endsWith('.mfsave')){
-   if(file.size>1400000000)throw Error('引き継ぎファイルが大きすぎます');
+   if(file.size>4000000000)throw Error('引き継ぎファイルが大きすぎます');
    try{data=JSON.parse((await file.slice(0,500001).text()).split('\n')[0]);}catch{throw Error('引き継ぎファイルの読み込みに失敗しました');}
    stream=true;
   }else{
@@ -171,7 +185,7 @@ function closeModal(){if(modal==='overflow'||modal==='loading')return;modalRoot.
 function findMonster(id){return boxData?.items.find(m=>m.id===id)||userParty().find(m=>m.id===id)||me()?.box.find(m=>m.id===id)||me()?.pending.find(m=>m.id===id)||getMons().find(m=>m.uid===id)||lastGenerated.find(m=>m.id===id);}
 let lastGenerated=[];
 function showDetail(m){
- modal='detail';showModal(esc(m.name),'<div class="detail"><div><img class="detail-art" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="numstats"><div><small>HP</small>'+num(m.maxHp||m.hp)+'</div><div><small>ATK</small>'+m.atk+'</div><div><small>SPD</small>'+m.spd+'</div></div></div><div class="stack"><div class="row"><span class="badge">'+esc(m.species)+'</span>'+rankBadge(m)+'<span class="badge ai">'+(m.source==='ai'?'AI生成':'ランダム生成')+'</span></div><p>'+esc(m.lore)+'</p><p><strong>生成単語：</strong>'+esc(m.words.join(' × ')||'なし')+'</p><p><strong>属性：</strong>'+esc(m.elements.join('・')||'なし')+'　<strong>弱点：</strong>'+esc(m.weaknesses.join('・')||'なし')+'</p><div><h3>特性 ('+traits(m).length+'/3)</h3>'+(traits(m).length?traits(m).map(p=>'<div class="skill-row"><strong>'+esc(p.name)+'</strong><small>'+esc(p.description)+'</small></div>').join(''):'<p>なし</p>')+'</div><div><h3>技一覧</h3><div class="skill-row"><strong>通常攻撃</strong><small>敵1体にATKの100%のダメージ</small></div>'+m.skills.map(s=>'<div class="skill-row"><strong>'+esc(s.name)+'</strong><small>'+esc(s.description)+' ／ CT '+s.cooldown+'</small></div>').join('')+'</div></div></div>');
+ modal='detail';showModal(esc(m.name),'<div class="detail"><div><img class="detail-art" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="numstats"><div><small>HP</small>'+num(m.maxHp||m.hp)+'</div><div><small>ATK</small>'+m.atk+'</div><div><small>SPD</small>'+m.spd+'</div></div></div><div class="stack"><div class="row"><span class="badge">'+esc(m.species)+'</span>'+rankBadge(m)+(m.catalogId?'<span class="badge catalog-badge">'+esc(m.catalogId)+'</span>':'')+'<span class="badge ai">'+(m.source==='ai'?'AI生成':'ランダム生成')+'</span></div><p>'+esc(m.lore)+'</p><p><strong>生成単語：</strong>'+esc(m.words.join(' × ')||'なし')+'</p><p><strong>属性：</strong>'+esc(m.elements.join('・')||'なし')+'　<strong>弱点：</strong>'+esc(m.weaknesses.join('・')||'なし')+'</p><div><h3>特性 ('+traits(m).length+'/3)</h3>'+(traits(m).length?traits(m).map(p=>'<div class="skill-row"><strong>'+esc(p.name)+'</strong><small>'+esc(p.description)+'</small></div>').join(''):'<p>なし</p>')+'</div><div><h3>技一覧</h3><div class="skill-row"><strong>通常攻撃</strong><small>敵1体にATKの100%のダメージ</small></div>'+m.skills.map(s=>'<div class="skill-row"><strong>'+esc(s.name)+'</strong><small>'+esc(s.description)+' ／ CT '+s.cooldown+'</small></div>').join('')+'</div></div></div>');
 }
 function showOverflow(){
  const u=me(),m=u?.pending[0];if(!m)return;
@@ -187,12 +201,14 @@ async function run(task){
  try{await task();}catch(e){clearLoading();toast(e.message,true);}finally{busy=false;if(me()){render();void loadBox();}}
 }
 async function start(mode){if(!userParty().length){toast('1体以上のパーティーを編成してください',true);navigate(boxCount()?'party':'summon');return;}await run(async()=>{showLoading(mode==='boss'?'ボスを生成中':'対戦相手を生成中');updateState(await api('start',{mode}));clearLoading();await loadBattle();});}
-document.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.value;boxPage=1;boxReq++;clearTimeout(boxTimer);boxTimer=setTimeout(loadBox,250);}});
+document.addEventListener('input',e=>{if(e.target.id==='catalog-filter'){catalogFilter=e.target.value;catalogPage=1;paintCatalog();}if(e.target.id==='filter'){filter=e.target.value;boxPage=1;boxReq++;clearTimeout(boxTimer);boxTimer=setTimeout(loadBox,250);}});
 document.addEventListener('change',e=>{if(e.target.id==='sort'){sort=e.target.value;boxPage=1;clearTimeout(boxTimer);void loadBox();}});
 document.addEventListener('click',e=>{
  const el=e.target.closest('[data-nav],[data-action]');if(!el||el.disabled)return;e.preventDefault();
  if(el.dataset.nav){navigate(el.dataset.nav);return;}
  const a=el.dataset.action,id=el.dataset.id;
+ if(a==='catalog-prev'||a==='catalog-next'){catalogPage+=a==='catalog-prev'?-1:1;paintCatalog();return;}
+ if(a==='reload-catalog'){void loadCatalog();return;}
  if(['box-prev','box-next','box-jump'].includes(a)){const pages=boxData?.pages||Math.ceil(boxCount()/50)||1;boxPage=Math.max(1,Math.min(pages,a==='box-prev'?boxPage-1:a==='box-next'?boxPage+1:Math.floor(Number(document.querySelector('#box-jump')?.value)||1)));void loadBox();return;}
 
  if(a.startsWith('to-')){navigate(a.slice(3));return;}
@@ -200,7 +216,8 @@ document.addEventListener('click',e=>{
  if(a==='settings'){showSettings();return;}
  if(a==='show-import'){showTransferImport();return;}
  if(a==='import-transfer')return run(importTransfer);
- if(a==='export-transfer')return run(async()=>{const data=await api('transfer/export');if(data.large){const r=await fetch('/api/transfer/download',{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!r.ok)throw Error('引き継ぎファイルの保存に失敗しました');const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='monster-forge-save-'+new Date().toISOString().slice(0,10)+'.mfsave';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('引き継ぎファイルを保存しました');return;}saveBackup(data);downloadTransfer(data);toast(data.backup?'引き継ぎファイルを保存しました':'接続キーを保存しました（サーバー消失時の復元は不可）',!data.backup);});
+ if(a==='export-connection')return run(async()=>{if(!confirm('接続情報のみのファイルです。サーバーデータが消えると復元できません。保存しますか？'))return;downloadTransfer({format:'monster-forge-transfer-v1',gameVersion:'3.0.0',token,backup:null,exportedAt:new Date().toISOString(),playerName:me().name});toast('接続情報のみ保存しました。完全なバックアップではありません。',true);});
+ if(a==='export-transfer')return run(async()=>{const data=await api('transfer/export');if(!data.backup&&!data.large)throw Error('復元用バックアップが作成できません。SAVE_SECRETを確認してください。');if(data.large){const r=await fetch('/api/transfer/download',{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!r.ok)throw Error('引き継ぎファイルの保存に失敗しました');const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='monster-forge-save-'+new Date().toISOString().slice(0,10)+'.mfsave';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('引き継ぎファイルを保存しました');return;}saveBackup(data);downloadTransfer(data);toast('署名付き復元用バックアップを保存しました');});
  if(a==='export-cached')return run(async()=>{if(!token)throw Error('保存データがありません');const backup=localStorage.getItem('mf-backup-'+token);downloadTransfer({format:'monster-forge-transfer-v1',gameVersion:'legacy',token,backup,exportedAt:new Date().toISOString()});toast(backup?'旧バックアップを保存しました':'接続キーのみ保存しました',!backup);});
 
  if(a==='create-guest')return run(async()=>{if(token&&!me()&&!confirm('以前の接続キーがあります。先に旧データを書き出しておくことをおすすめします。新しいゲームを開始しますか？'))return;const r=await api('guest',{name:document.querySelector('#new-name').value});token=r.token;localStorage.setItem('mf-token',token);updateState(r);navigate('summon');});
@@ -214,7 +231,7 @@ document.addEventListener('click',e=>{
  if(a==='start-boss'||a==='start-cpu')return start(a==='start-boss'?'boss':'cpu');
  if(['queue','room','join','cancel'].includes(a))return run(async()=>{
    const data=a==='join'?{code:document.querySelector('#room-code').value}:{};
-   updateState(await api(a,data));if(state.battleStatus==='active')await loadBattle();else{page=state.queue||state.room?'waiting':'lobby';render();}});
+   updateState(await api(a,data));if(state.battleStatus==='active'||state.battleStatus==='finished')await loadBattle();else{page=state.queue||state.room?'waiting':'lobby';render();}});
  if(a==='copy-room'){if(!navigator.clipboard){toast('コード：'+state.room);return;}navigator.clipboard.writeText(state.room).then(()=>toast('コードをコピーしました')).catch(()=>toast('コード：'+state.room));return;}
  if(a==='choose-skill'){selectedSkill=Number(el.dataset.index);const s=battle.skills.find(x=>x.index===selectedSkill);selectedTarget=s.targets.length===1?s.targets[0]:null;render();return;}
  if(a==='combat-target'){const s=battle.skills.find(x=>x.index===selectedSkill);if(battle.isTurn&&s?.targets.includes(id)){selectedTarget=id;render();}else{const m=findMonster(id);if(m)showDetail(m);}return;}
@@ -228,7 +245,7 @@ async function poll(){
  if(!token||!state||busy||polling)return;polling=true;
  try{
    if(page==='battle'){acceptBattle(await api('battle'));}
-   else if(page==='waiting'){updateState(await api('state'));if(state.battleStatus==='active')await loadBattle();else if(!state.queue&&!state.room){page='lobby';render();toast('待機時間が終了しました');}}
+   else if(page==='waiting'){updateState(await api('state'));if(state.battleStatus==='active'||state.battleStatus==='finished')await loadBattle();else if(!state.queue&&!state.room){page='lobby';render();toast('待機時間が終了しました');}}
  }catch(e){if(Date.now()-lastErrorAt>8000){lastErrorAt=Date.now();toast(e.message,true);}}
  finally{polling=false;}
 }

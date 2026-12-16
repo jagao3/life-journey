@@ -36,6 +36,7 @@ test('API: 初回10連・上限200000・削除・オンライン対戦・ボス�
   }
   const newA=(await req('guest','',{name:'Alice'})).data;
   const newB=(await req('guest','',{name:'Bob'})).data;
+  const catalog=(await req('catalog',newA.token)).data;assert.equal(catalog.count,384);assert.equal(new Set(catalog.cards.map(c=>c.id)).size,384);
   for(const player of [newA,newB]){
     assert.equal(player.user.tickets,10);assert.equal((await req('summon',player.token,{count:1})).status,400);
     const r=(await req('summon',player.token,{count:10})).data;
