@@ -3,12 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
-import {Store,publicUser} from './lib/store.js';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
+import {Store,publicUser,BOX_LIMIT} from './lib/store.js';
 import {generate,procedural,clean} from './lib/generator.js';
 import {createBattle,battleView,act,autoAct,finish} from './lib/battle.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url)), store=new Store();
 const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=new Map(),seen=new Map(),rates=new Map(),guestRates=new Map(),cpuDue=new Map();
+let importing=false;
 const PORT=Number(process.env.PORT||3000);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 function send(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));}
@@ -17,33 +20,39 @@ function current(u){const id=active.get(u.id);return id?matches.get(id):null;}
 function assertIdle(u){if(locks.has(u.id))throw fail('処理中です。しばらくお待ちください',409);if(current(u)?.status==='active')throw fail('対戦中は変更できません',409);}
 function removeWait(u){queue.delete(u.id);for(const [code,r] of rooms)if(r.user.id===u.id)rooms.delete(code);}
 function state(u,token){
+  u=store.byId(u.id);
+  if(u.pending.length&&u.boxCount<BOX_LIMIT&&!locks.has(u.id)&&current(u)?.status!=='active'){store.tx(()=>{flushPending(u);store.save(u);});}
+  const backup=store.backup(token);
   const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.1',backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
+  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'2.2',backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
 }
-const getTeam=u=>u.party.map(id=>u.box.find(m=>m.id===id)).filter(Boolean).slice(0,5);
+const getTeam=u=>store.team(u);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
 function registerBattle(b){matches.set(b.id,b);for(const id of b.players)if(id)active.set(id,b.id);return b;}
 function startPvp(a,c){
+  a=store.byId(a.id);c=store.byId(c.id);
   const ta=ensureParty(a),tc=ensureParty(c);removeWait(a);removeWait(c);
   return registerBattle(createBattle({mode:'pvp',players:[a.id,c.id],teams:[ta,tc],names:[a.name,c.name]}));
 }
 function settle(b){
-  if(b.status!=='finished'||b.rewarded)return;b.rewarded=true;cpuDue.delete(b.id);
+  if(b.status!=='finished'||b.rewarded)return;
+  store.tx(()=>{
   for(let i=0;i<b.players.length;i++){
     const uid=b.players[i];if(!uid)continue;
-    const u=Object.values(store.data.users).find(x=>x.id===uid);if(!u)continue;
+    const u=store.byId(uid);if(!u)continue;
     if(b.winner===null)u.stats.draws++;
     else if(b.winner===i){
       if(b.mode==='boss'){u.tickets+=3;u.stats.bossWins++;}
       else if(b.mode==='pvp')u.stats.pvpWins++;
       else u.stats.cpuWins++;
     }
+    store.save(u);
   }
-  store.save();
+  });b.rewarded=true;cpuDue.delete(b.id);
 }
 function flushPending(u){
-  while(u.pending.length&&u.box.length<50){
-    const m=u.pending.shift();u.box.push(m);if(u.initial&&u.party.length<5)u.party.push(m.id);
+  while(u.pending.length&&u.boxCount<BOX_LIMIT){
+    const m=u.pending.shift();store.add(u,m);if(u.initial&&u.party.length<5)u.party.push(m.id);
   }
   if(!u.pending.length&&u.initial&&u.stats.summons>=10)u.initial=false;
 }
@@ -81,51 +90,75 @@ const server=http.createServer(async(req,res)=>{
       seen.set(restored.id,Date.now());
       return send(res,200,{...state(restored,token),restored:!existing});
     }
+    if(p==='/api/transfer/import-stream'&&req.method==='POST'){
+      throttle(ip(req),guestRates,15,3600000);
+      if(!/^[0-9a-f]{64}$/.test(token))throw fail('接続キーが不正です');
+      const existing=store.byToken(token);
+      let user;
+      if(existing){req.resume();user=existing;}else{
+        if(importing)throw fail('他の引き継ぎ処理が進行中です。後で再試行してください',429);
+        importing=true;try{user=await store.importStream(token,req);}catch(e){throw fail(e.message);}finally{importing=false;}
+      }
+      return send(res,200,{...state(user,token),restored:!existing});
+    }
     if(p==='/api/restore'&&req.method==='POST'){
       throttle(ip(req),guestRates,15,3600000);const d=await body(req);
       const restored=store.restore(token,d.backup);
       if(!restored)throw fail('復元できませんでした。SAVE_SECRETの設定や保存データを確認してください',401);
       return send(res,200,state(restored,token));
     }
-    const u=store.byToken(token);if(!u)throw fail('セーブデータに接続できません。新しく開始するか、保存先を確認してください',401);
+    let u=store.byToken(token);if(!u)throw fail('セーブデータに接続できません。新しく開始するか、保存先を確認してください',401);
     seen.set(u.id,Date.now());throttle(u.id,rates,300,60000);
     if(req.method==='GET'&&p==='/api/state')return send(res,200,state(u,token));
     if(req.method==='GET'&&p==='/api/transfer/export'){
       if(locks.has(u.id))throw fail('生成中のため保存できません。完了後に再度お試しください',409);
       const b=current(u);if(b)settle(b);
-      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'2.1.0',token,backup:store.backup(token),exportedAt:new Date().toISOString(),playerName:u.name});
+      const backup=store.backup(token);
+      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'2.2.0',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
+    }
+    if(req.method==='GET'&&p==='/api/transfer/download'){
+      if((process.env.SAVE_SECRET||'').length<32)throw fail('SAVE_SECRETを設定してください');
+      if(locks.has(u.id))throw fail('生成中のため保存できません',409);
+      const b=current(u);if(b)settle(b);
+      res.writeHead(200,{'Content-Type':'application/x-ndjson','Content-Disposition':'attachment; filename="monster-forge-save.mfsave"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      await pipeline(Readable.from(store.exportLines(token)),res);return;
+    }
+    if(req.method==='GET'&&p==='/api/box'){
+      return send(res,200,store.page(u,{page:url.searchParams.get('page'),sort:url.searchParams.get('sort'),filter:url.searchParams.get('q')}));
     }
     if(req.method==='GET'&&p==='/api/battle'){
-      const b=current(u);if(!b)throw fail('対戦が見つかりません',404);settle(b);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u),backup:b.status==='finished'?store.backup(token):null});
+      const b=current(u);if(!b)throw fail('対戦が見つかりません',404);settle(b);u=store.byId(u.id);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u,store),backup:b.status==='finished'?store.backup(token):null});
     }
     if(req.method!=='POST')throw fail('未対応の操作です',404);
-    const d=await body(req);
-    if(p==='/api/name'){assertIdle(u);const name=clean(d.name,20);if(!name)throw fail('名前を入力してください');u.name=name;store.save();}
+    const d=await body(req);u=store.byId(u.id);
+    if(p==='/api/name'){assertIdle(u);const name=clean(d.name,20);if(!name)throw fail('名前を入力してください');u.name=name;store.save(u);}
     else if(p==='/api/summon'){
       assertIdle(u);removeWait(u);if(u.pending.length)throw fail('先にBOXを整理してください');const n=d.count;
       if(![1,10].includes(n)||u.tickets<n)throw fail('チケットが不足しています');
       if(u.initial&&n!==10)throw fail('最初は無料10連ガチャを引いてください');
       locks.add(u.id);
-      try{const mons=await generate(n,store.canUseAI());u.tickets-=n;u.stats.summons+=n;u.pending.push(...mons);flushPending(u);store.save();return send(res,200,{...state(u,token),generated:mons});}
+      try{const mons=await generate(n,store.canUseAI());u=store.byId(u.id);store.tx(()=>{u.tickets-=n;u.stats.summons+=n;u.pending.push(...mons);flushPending(u);store.save(u);});return send(res,200,{...state(u,token),generated:mons});}
       finally{locks.delete(u.id);}
     }
     else if(p==='/api/discard'){
-      assertIdle(u);const incoming=u.pending[0];if(!incoming||u.box.length!==50)throw fail('削除選択は不要です');
-      if(d.id===incoming.id)u.pending.shift();else{
-        const i=u.box.findIndex(m=>m.id===d.id);if(i<0)throw fail('モンスターが見つかりません');
-        u.box.splice(i,1);u.party=u.party.filter(id=>id!==d.id);u.box.push(u.pending.shift());
-      }
-      flushPending(u);store.save();
+      assertIdle(u);const incoming=u.pending[0];if(!incoming||u.boxCount!==BOX_LIMIT)throw fail('削除選択は不要です');
+      store.tx(()=>{
+        if(d.id===incoming.id)u.pending.shift();else{
+          if(typeof d.id!=='string'||!store.remove(u,d.id))throw fail('モンスターが見つかりません');
+          u.party=u.party.filter(id=>id!==d.id);store.add(u,u.pending.shift());
+        }
+        flushPending(u);store.save(u);
+      });
     }
     else if(p==='/api/delete'){
       assertIdle(u);if(u.pending.length)throw fail('先に上限超過を解決してください');removeWait(u);
-      const i=u.box.findIndex(m=>m.id===d.id);if(i<0)throw fail('モンスターが見つかりません');
-      u.box.splice(i,1);u.party=u.party.filter(id=>id!==d.id);store.save();
+      store.tx(()=>{if(typeof d.id!=='string'||!store.remove(u,d.id))throw fail('モンスターが見つかりません');
+      u.party=u.party.filter(id=>id!==d.id);store.save(u);});
     }
     else if(p==='/api/party'){
       assertIdle(u);removeWait(u);
-      if(!Array.isArray(d.ids)||d.ids.length>5||new Set(d.ids).size!==d.ids.length||d.ids.some(id=>!u.box.some(m=>m.id===id)))throw fail('編成できないモンスターが含まれています');
-      if(u.pending.length)throw fail('先にBOXを整理してください');u.party=d.ids;store.save();
+      if(!Array.isArray(d.ids)||d.ids.length>5||new Set(d.ids).size!==d.ids.length||d.ids.some(id=>!store.get(u,id)))throw fail('編成できないモンスターが含まれています');
+      if(u.pending.length)throw fail('先にBOXを整理してください');u.party=d.ids;store.save(u);
     }
     else if(p==='/api/start'){
       assertIdle(u);const team=ensureParty(u);removeWait(u);
@@ -161,7 +194,7 @@ const server=http.createServer(async(req,res)=>{
     else if(p==='/api/action'){
       const b=current(u);if(!b||b.id!==d.battleId)throw fail('対戦が見つかりません');if(d.version!==b.version)throw fail('行動順が更新されました',409);
       try{act(b,b.players.indexOf(u.id),d.skill,d.target);}catch(e){throw fail(e.message);}
-      settle(b);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u),backup:b.status==='finished'?store.backup(token):null});
+      settle(b);u=store.byId(u.id);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u,store),backup:b.status==='finished'?store.backup(token):null});
     }
     else if(p==='/api/forfeit'){
       const b=current(u);if(b?.status==='active')finish(b,1-b.players.indexOf(u.id),u.name+'が降参しました');if(b)settle(b);
@@ -198,4 +231,5 @@ setInterval(()=>{
   for(const [id,r] of rates)if(now-r.at>120000)rates.delete(id);
   for(const [id,r] of guestRates)if(now-r.at>3600000)guestRates.delete(id);
 },250).unref();
+server.requestTimeout=30*60*1000;
 server.listen(PORT,'0.0.0.0',()=>console.log('Monster Forge Arena running on port '+PORT));

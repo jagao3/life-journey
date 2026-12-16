@@ -9,7 +9,24 @@ const rankScore=m=>({通常:0,異常:1,禁忌:2}[rank(m)]);
 const rankBadge=m=>'<span class="badge rank '+rankClass(m)+'">'+rank(m)+'</span>';
 const navItems=[['home','ホーム'],['summon','ガチャ'],['box','BOX'],['party','編成'],['lobby','対戦']];
 const me=()=>state?.user;
-const userParty=()=>me()?.party.map(id=>me().box.find(m=>m.id===id)).filter(Boolean)||[];
+const BOX_LIMIT=200000,fmt=n=>Number(n||0).toLocaleString('ja-JP'),boxCount=()=>me()?.boxCount??me()?.box?.length??0;
+const staleKey=()=> 'mf-backup-stale-'+token;
+let boxPage=1,boxData=null,boxReq=0,boxTimer=null;
+function resetBox(){boxPage=1;boxData=null;boxReq++;}
+function pager(x=boxData){const p=x?.page||boxPage,pages=x?.pages||Math.max(1,Math.ceil(boxCount()/50));return '<div class="box-pager">'+htmButton('前へ','box-prev','small',p<=1?'disabled':'')+'<span>'+fmt(p)+' / '+fmt(pages)+' ページ　（'+fmt(x?.total??boxCount())+'体）</span>'+htmButton('次へ','box-next','small',p>=pages?'disabled':'')+'<input class="text-input" id="box-jump" type="number" min="1" max="'+pages+'" value="'+p+'" aria-label="ページ番号">'+htmButton('移動','box-jump','small')+'</div>';}
+function currentItems(){return boxData?.items??(boxCount()<=50?filtered():[]);}
+function overflowCards(){return currentItems().map(x=>card(x,htmButton('削除して入替','discard','danger small','data-id="'+esc(x.id)+'"'))).join('')||'<p class="muted">該当するモンスターがいません。</p>';}
+async function loadBox(){
+ if(!me()||!(['box','party'].includes(page)||modal==='overflow'))return;
+ const serial=++boxReq,owner=me().id;
+ try{const result=await api('box?page='+boxPage+'&sort='+encodeURIComponent(sort)+'&q='+encodeURIComponent(filter));
+ if(serial!==boxReq||me()?.id!==owner)return; boxData=result;boxPage=result.page;
+ const overflow=modal==='overflow',g=document.querySelector(overflow?'#overflow-grid':'#monster-grid'),p=document.querySelector(overflow?'#overflow-pager':'#box-pager');
+ if(g)g.innerHTML=overflow?overflowCards():gridCards(page==='party');if(p)p.innerHTML=pager();
+ }catch(e){if(serial===boxReq)toast(e.message,true);}
+}
+
+const userParty=()=>me()?.partyMons??(me()?.party.map(id=>me().box.find(m=>m.id===id)).filter(Boolean)||[]);
 const num=n=>Number(n)||0;
 function toast(msg,error=false){const now=++lastToast;toastEl.textContent=msg;toastEl.className='show'+(error?' error':'');setTimeout(()=>{if(lastToast===now)toastEl.className='';},3400);}
 async function api(path,data,retrying=false){
@@ -19,15 +36,15 @@ async function api(path,data,retrying=false){
   let result;try{result=await res.json();}catch{throw Error('サーバーに接続できませんでした。');}
   if(!res.ok&&res.status===401&&!retrying&&token&&!['guest','restore','state'].includes(path)){
  const backup=localStorage.getItem('mf-backup-'+token);
- if(backup){const restored=await api('restore',{backup},true);updateState(restored);
+ if(backup&&!localStorage.getItem(staleKey())){const restored=await api('restore',{backup},true);updateState(restored);
  if(path==='battle'||path==='action'||path==='forfeit'){battle=null;page='lobby';render();throw Error('サーバー再起動のため対戦は終了しました。再度対戦できます');}
  return api(path,data,true);}
  }
  if(!res.ok){const err=Error(result.error||'処理に失敗しました');err.status=res.status;throw err;}
   return result;
 }
-function saveBackup(r){if(r?.backup&&token){try{localStorage.setItem('mf-backup-'+token,r.backup);}catch{toast('復元用データを保存できませんでした',true);}}}
-function updateState(s){state=s;saveBackup(s);renderHeader();}
+function saveBackup(r){if(!token)return;try{if(r?.backup){localStorage.setItem('mf-backup-'+token,r.backup);localStorage.removeItem?.(staleKey());}else if(r?.autoBackupAvailable===false){localStorage.setItem(staleKey(),'1');}}catch{try{localStorage.setItem(staleKey(),'1');}catch{}toast('復元用データを保存できませんでした',true);}}
+function updateState(s){const same=me()?.id===s?.user?.id;state=s;if(same){boxData=null;boxReq++;}else resetBox();saveBackup(s);renderHeader();}
 function renderHeader(){
   if(!me()){nav.innerHTML='';account.innerHTML='';return;}
   nav.innerHTML=navItems.map(([id,title])=>'<button class="navbtn '+((page===id||(page==='battle'||page==='waiting')&&id==='lobby')?'active':'')+'" data-nav="'+id+'">'+title+'</button>').join('');
@@ -43,23 +60,23 @@ function card(m,actions='',extra=''){
 const detailBtn=m=>htmButton('詳細','detail','small','data-id="'+esc(m.id)+'"');
 function partyMini(){let arr=userParty();return '<div class="party-strip">'+Array.from({length:5},(_,i)=>arr[i]?'<img class="party-mini" src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'" title="'+esc(arr[i].name)+'">':'<div class="party-mini empty">+</div>').join('')+'</div>';}
 function renderHome(){
-  const u=me();return '<section class="hero dark-panel"><div class="hero-copy"><h1>MONSTER<br><span>FORGE!</span></h1><div class="chaos-edition">CHAOS EDITION · VER.2.1</div><p>何が起こるか、誰にも分からない。日用品も概念もモンスターに変貌し、戦闘中には世界の法則まで歪む。</p><div class="hero-actions">'+htmButton(u.initial?'無料10連ガチャ':'ガチャを引く','to-summon','primary large')+htmButton('対戦する','to-lobby','mint large')+'</div></div><div class="hero-art"><img class="showcase" src="/art/9.webp" alt="冷蔵庫狼"><img class="showcase" src="/art/8.webp" alt="時空竜"><img class="showcase" src="/art/12.webp" alt="領収書の幽霊"></div></section><div class="home-bottom"><section class="panel"><div class="spread"><h2>バトルメニュー</h2><span class="muted">勝利条件：相手の全滅</span></div><div class="mode-grid"><button class="mode-tile" data-action="to-lobby"><em>⚔</em><strong>オンライン対戦</strong><small>全国の召喚士とバトル</small></button><button class="mode-tile" data-action="start-boss"><em>♜</em><strong>ランダムボス戦</strong><small>勝利でチケット3枚</small></button><button class="mode-tile" data-action="start-cpu"><em>✦</em><strong>CPU対戦</strong><small>パーティーを試す</small></button></div></section><section class="panel"><div class="spread"><h2>パーティー</h2>'+htmButton('編成','to-party','small')+'</div>'+partyMini()+'<div class="stats-list"><div class="stat"><small>所持数</small><strong>'+u.box.length+' / 50</strong></div><div class="stat"><small>ボス討伐</small><strong>'+u.stats.bossWins+'</strong></div></div></section></div>';
+  const u=me();return '<section class="hero dark-panel"><div class="hero-copy"><h1>MONSTER<br><span>FORGE!</span></h1><div class="chaos-edition">CHAOS EDITION · VER.2.2</div><p>何が起こるか、誰にも分からない。日用品も概念もモンスターに変貌し、戦闘中には世界の法則まで歪む。</p><div class="hero-actions">'+htmButton(u.initial?'無料10連ガチャ':'ガチャを引く','to-summon','primary large')+htmButton('対戦する','to-lobby','mint large')+'</div></div><div class="hero-art"><img class="showcase" src="/art/9.webp" alt="冷蔵庫狼"><img class="showcase" src="/art/8.webp" alt="時空竜"><img class="showcase" src="/art/12.webp" alt="領収書の幽霊"></div></section><div class="home-bottom"><section class="panel"><div class="spread"><h2>バトルメニュー</h2><span class="muted">勝利条件：相手の全滅</span></div><div class="mode-grid"><button class="mode-tile" data-action="to-lobby"><em>⚔</em><strong>オンライン対戦</strong><small>全国の召喚士とバトル</small></button><button class="mode-tile" data-action="start-boss"><em>♜</em><strong>ランダムボス戦</strong><small>勝利でチケット3枚</small></button><button class="mode-tile" data-action="start-cpu"><em>✦</em><strong>CPU対戦</strong><small>パーティーを試す</small></button></div></section><section class="panel"><div class="spread"><h2>パーティー</h2>'+htmButton('編成','to-party','small')+'</div>'+partyMini()+'<div class="stats-list"><div class="stat"><small>所持数</small><strong>'+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'</strong></div><div class="stat"><small>ボス討伐</small><strong>'+u.stats.bossWins+'</strong></div></div></section></div>';
 }
 function renderSummon(){
- const u=me();return title('モンスター召喚','召喚チケットを使い、異常・禁忌の個体を引き当てよう。')+'<div class="summon-layout"><section class="summon-art"><img src="/art/14.webp" alt="楽器の機械獣"><img src="/art/10.webp" alt="虹色の怪鳥"><img src="/art/15.webp" alt="宇宙麺蛇"><b>CHAOS GATE</b></section><section class="panel summon-controls"><h2>'+(u.initial?'最初の召喚':'召喚ゲート')+'</h2>'+ (u.initial?'<div class="notice">初回は10体を無料で召喚できます。最初の5体は自動的にパーティーへ編成されます。</div>':'')+'<div class="counter"><span>🎟 所持チケット</span><strong class="big-number">'+u.tickets+'</strong><span>枚</span></div>'+htmButton(u.initial?'初回無料 10連召喚':'10連召喚 · 10枚','summon','primary large','data-count="10" '+(u.tickets<10||busy?'disabled':''))+htmButton('1回召喚 · 1枚','summon','mint large','data-count="1" '+(u.tickets<1||u.initial||busy?'disabled':''))+'<div class="muted">BOX '+u.box.length+'/50　｜　同名でも異なる技・特性が生成されます。最大6技・3特性。</div><p class="source-note">生成方式：'+(state.aiEnabled?'生成AI（通信失敗・上限時はローカル生成）':'ローカルランダム生成（AI未設定）')+'</p>'+ (u.tickets<1?htmButton('ボス戦でチケットを獲得','start-boss','blue'):'')+'</section></div>';
+ const u=me();return title('モンスター召喚','召喚チケットを使い、異常・禁忌の個体を引き当てよう。')+'<div class="summon-layout"><section class="summon-art"><img src="/art/14.webp" alt="楽器の機械獣"><img src="/art/10.webp" alt="虹色の怪鳥"><img src="/art/15.webp" alt="宇宙麺蛇"><b>CHAOS GATE</b></section><section class="panel summon-controls"><h2>'+(u.initial?'最初の召喚':'召喚ゲート')+'</h2>'+ (u.initial?'<div class="notice">初回は10体を無料で召喚できます。最初の5体は自動的にパーティーへ編成されます。</div>':'')+'<div class="counter"><span>🎟 所持チケット</span><strong class="big-number">'+u.tickets+'</strong><span>枚</span></div>'+htmButton(u.initial?'初回無料 10連召喚':'10連召喚 · 10枚','summon','primary large','data-count="10" '+(u.tickets<10||busy?'disabled':''))+htmButton('1回召喚 · 1枚','summon','mint large','data-count="1" '+(u.tickets<1||u.initial||busy?'disabled':''))+'<div class="muted">BOX '+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'　｜　同名でも異なる技・特性が生成されます。最大6技・3特性。</div><p class="source-note">生成方式：'+(state.aiEnabled?'生成AI（通信失敗・上限時はローカル生成）':'ローカルランダム生成（AI未設定）')+'</p>'+ (u.tickets<1?htmButton('ボス戦でチケットを獲得','start-boss','blue'):'')+'</section></div>';
 }
 function filtered(){
  let mons=[...me().box];if(filter)mons=mons.filter(m=>[m.name,m.species,rank(m),...m.elements,...m.words,...traits(m).map(x=>x.name),...m.skills.map(x=>x.name)].join(' ').includes(filter));if(sort==='rank')mons.sort((a,b)=>rankScore(b)-rankScore(a)||b.created-a.created);else if(sort==='atk')mons.sort((a,b)=>b.atk-a.atk);else if(sort==='hp')mons.sort((a,b)=>b.hp-a.hp);else if(sort==='spd')mons.sort((a,b)=>b.spd-a.spd);else mons.reverse();return mons;
 }
 function toolbar(){return '<div class="toolbar"><input id="filter" type="search" placeholder="名前・属性・単語で検索" value="'+esc(filter)+'"><select id="sort" aria-label="並び順">'+[['new','新しい順'],['rank','異常度順'],['hp','HP順'],['atk','ATK順'],['spd','SPD順']].map(([v,t])=>'<option value="'+v+'" '+(sort===v?'selected':'')+'>'+t+'</option>').join('')+'</select></div>';}
 function gridCards(isParty){
- const u=me();return filtered().map(m=>{const inc=u.party.includes(m.id);let btn=isParty?htmButton(inc?'外す':'編成する','toggle-party',inc?'danger small':'mint small','data-id="'+esc(m.id)+'" '+(!inc&&u.party.length>=5?'disabled':'')):htmButton('削除','confirm-delete','danger small','data-id="'+esc(m.id)+'"');return card(m,detailBtn(m)+btn);}).join('')||'<p class="muted">該当するモンスターがいません。</p>';
+ const u=me();return currentItems().map(m=>{const inc=u.party.includes(m.id);let btn=isParty?htmButton(inc?'外す':'編成する','toggle-party',inc?'danger small':'mint small','data-id="'+esc(m.id)+'" '+(!inc&&u.party.length>=5?'disabled':'')):htmButton('削除','confirm-delete','danger small','data-id="'+esc(m.id)+'"');return card(m,detailBtn(m)+btn);}).join('')||'<p class="muted">該当するモンスターがいません。</p>';
 }
-function renderBox(){return title('モンスターBOX','取得したモンスターの確認・管理', '<div class="ticket-count">所持 '+me().box.length+' / 50</div>')+(me().box.length?toolbar()+'<div id="monster-grid" class="grid-mon">'+gridCards(false)+'</div>':empty('まだモンスターがいません','まずは無料10連ガチャを引きましょう。',htmButton('ガチャへ','to-summon','primary')));}
+function renderBox(){return title('モンスターBOX','取得したモンスターの確認・管理', '<div class="ticket-count">所持 '+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'</div>')+(boxCount()?toolbar()+'<div id="box-pager">'+pager()+'</div><div id="monster-grid" class="grid-mon">'+gridCards(false)+'</div>':empty('まだモンスターがいません','まずは無料10連ガチャを引きましょう。',htmButton('ガチャへ','to-summon','primary')));}
 function renderParty(){
  const arr=userParty(),u=me();
  const syn=arr.flatMap(m=>traits(m).filter(p=>['ally_element','ally_species','same_name'].includes(p.type)).map(p=>{let count=arr.filter(x=>x.id!==m.id&&(p.type==='ally_element'?x.elements.includes(p.value):p.type==='ally_species'?x.species===p.value:x.name===m.name)).length;return esc(m.name)+'：'+esc(p.name)+'　'+count+'体対象（ATK +'+count*p.power+'）';}));
- return title('パーティー編成','最大5体。編成内容は自動保存されます。','<span class="ticket-count">編成 '+arr.length+' / 5</span>')+'<section class="panel"><div class="party-slots">'+Array.from({length:5},(_,i)=>arr[i]?'<div class="slot-filled"><img src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'"><strong>'+esc(arr[i].name)+'</strong><small>HP '+arr[i].hp+' / ATK '+arr[i].atk+' / SPD '+arr[i].spd+'</small>'+htmButton('編成から外す','toggle-party','danger small','data-id="'+esc(arr[i].id)+'"')+'</div>':'<div class="slot">空きスロット</div>').join('')+'</div><div class="synergies"><strong>編成シナジー</strong><br>'+(syn.length?syn.join('<br>'):'編成中の組み合わせによるATK加算はありません。')+'</div></section><section class="section"><h2>所持モンスター</h2>'+(u.box.length?toolbar()+'<div id="monster-grid" class="grid-mon">'+gridCards(true)+'</div>':empty('まだモンスターがいません','召喚してパーティーを作成してください。',htmButton('ガチャへ','to-summon','primary')))+'</section>';
+ return title('パーティー編成','最大5体。編成内容は自動保存されます。','<span class="ticket-count">編成 '+arr.length+' / 5</span>')+'<section class="panel"><div class="party-slots">'+Array.from({length:5},(_,i)=>arr[i]?'<div class="slot-filled"><img src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'"><strong>'+esc(arr[i].name)+'</strong><small>HP '+arr[i].hp+' / ATK '+arr[i].atk+' / SPD '+arr[i].spd+'</small>'+htmButton('編成から外す','toggle-party','danger small','data-id="'+esc(arr[i].id)+'"')+'</div>':'<div class="slot">空きスロット</div>').join('')+'</div><div class="synergies"><strong>編成シナジー</strong><br>'+(syn.length?syn.join('<br>'):'編成中の組み合わせによるATK加算はありません。')+'</div></section><section class="section"><h2>所持モンスター</h2>'+(boxCount()?toolbar()+'<div id="box-pager">'+pager()+'</div><div id="monster-grid" class="grid-mon">'+gridCards(true)+'</div>':empty('まだモンスターがいません','召喚してパーティーを作成してください。',htmButton('ガチャへ','to-summon','primary')))+'</section>';
 }
 function renderLobby(){
  return title('バトル','通常はSPD順。第2ラウンドから世界異変が発生し、常識が崩壊する。相手全滅で勝利。')+'<div class="battle-lobby"><section class="panel battle-mode"><img class="mode-image" src="/art/8.webp" alt="時空竜"><h2>オンライン対戦</h2><p>ランダムマッチング、または合言葉ルームでフレンドと対戦。</p>'+htmButton('ランダムマッチ','queue','primary large')+htmButton('ルームを作成','room','mint')+'<div class="row"><input id="room-code" maxlength="6" placeholder="ルームコード" class="text-input" style="width:100%;min-width:0">'+htmButton('参加','join','small')+'</div></section><section class="panel battle-mode"><img class="mode-image" src="/art/14.webp" alt="楽器の機械獣"><h2>ランダムボス戦</h2><p>ランダム生成されたボスを討伐。HP半分以下で第二形態へ！ 勝利でチケット3枚。</p>'+htmButton('ボス戦を開始','start-boss','primary large')+'</section><section class="panel battle-mode"><img class="mode-image" src="/art/11.webp" alt="花咲く自販機巨人"><h2>CPU対戦</h2><p>ランダム生成されたCPUパーティーと対戦。勝利報酬はありません。</p>'+htmButton('CPU対戦を開始','start-cpu','blue large')+'</section></div><section class="panel section"><div class="spread"><h2>現在のパーティー（'+userParty().length+'/5）</h2>'+htmButton('編成を変更','to-party','small')+'</div>'+partyMini()+'</section>';
@@ -86,7 +103,7 @@ function renderBattle(){
  return '<div class="battle-ui"><div class="battle-main"><div class="battle-head"><h1>'+({boss:'BOSS BATTLE',pvp:'ONLINE BATTLE',cpu:'CPU BATTLE'}[b.mode])+'</h1><span class="round">ROUND '+b.round+'</span>'+ (b.status==='active'?htmButton('降参','confirm-forfeit','small danger'):'')+'</div>'+chaosBanner+'<section class="arena-field">'+sides[0]+'<div class="center-turn"><div><strong>'+esc(actor?.name||'対戦終了')+'</strong>　<small>'+(b.status==='finished'?'結果確定':b.isTurn?'あなたの行動':'相手の行動')+'</small></div><strong id="countdown">'+(b.status==='active'?Math.max(0,Math.ceil((b.deadline-Date.now())/1000))+'s':'')+'</strong></div>'+sides[1]+'</section>'+actions+'</div><aside class="battle-side"><section class="panel" style="padding:13px"><div class="spread"><h3>行動順</h3><small>'+ (phenomenon.key==='reverse'?'逆順':phenomenon.key==='shuffle'?'乱順':'SPD')+'</small></div><div class="order-list">'+order+'</div></section><section class="panel" style="padding:13px"><h3>バトルログ</h3><div class="logbox" id="logbox">'+b.logs.map(x=>'<div class="'+(x.startsWith('【')?'event-log':'')+'">'+esc(x)+'</div>').join('')+'</div></section></aside></div>';
 }
 function renderLogin(error=''){
- page='login';renderHeader();app.innerHTML='<section class="panel login"><img src="/art/8.webp" alt="時空竜"><h1>MONSTER FORGE!</h1><div class="chaos-edition">CHAOS EDITION · VER.2.1</div><p>プレイヤー名を入力して冒険を始めましょう。</p>'+(error?'<div class="notice">'+esc(error)+'</div>':'')+'<label>プレイヤー名<input class="text-input" id="new-name" maxlength="20" placeholder="召喚士" value="召喚士"></label>'+htmButton('ゲームを始める','create-guest','primary large')+htmButton('以前のデータを引き継ぐ','show-import','mint large')+(token?htmButton('このブラウザの旧データを書き出す','export-cached','small'):'')+'<p class="muted">ゲームの更新や端末変更時は、引き継ぎファイルを使用できます。</p></section>';
+ page='login';renderHeader();app.innerHTML='<section class="panel login"><img src="/art/8.webp" alt="時空竜"><h1>MONSTER FORGE!</h1><div class="chaos-edition">CHAOS EDITION · VER.2.2</div><p>プレイヤー名を入力して冒険を始めましょう。</p>'+(error?'<div class="notice">'+esc(error)+'</div>':'')+'<label>プレイヤー名<input class="text-input" id="new-name" maxlength="20" placeholder="召喚士" value="召喚士"></label>'+htmButton('ゲームを始める','create-guest','primary large')+htmButton('以前のデータを引き継ぐ','show-import','mint large')+(token?htmButton('このブラウザの旧データを書き出す','export-cached','small'):'')+'<p class="muted">ゲームの更新や端末変更時は、引き継ぎファイルを使用できます。</p></section>';
 }
 function render(){
  if(!me())return renderLogin();
@@ -100,8 +117,8 @@ function navigate(p){
  if(page==='waiting'&&p!=='waiting'){toast('マッチングをキャンセルしてから移動してください',true);return;}
  if(me()?.pending.length){showOverflow();return;}
  if(!state)return;
- if(page==='battle'&&battle?.status==='finished'&&p!=='battle'){void run(async()=>{updateState(await api('leave',{}));battle=null;page=p;filter='';sort='new';render();});return;}
- page=p;filter='';sort='new';render();window.scrollTo({top:0});
+ if(page==='battle'&&battle?.status==='finished'&&p!=='battle'){void run(async()=>{updateState(await api('leave',{}));battle=null;page=p;filter='';sort='new';render();void loadBox();});return;}
+ page=p;filter='';sort='new';resetBox();render();void loadBox();window.scrollTo({top:0});
 }
 function showModal(title,content,wide=false,closeable=true){
  modalRoot.innerHTML='<div class="modal-shade"><section class="modal '+(wide?'wide':'')+'" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><div class="modal-head"><h2>'+title+'</h2>'+(closeable?'<button class="close" data-action="close-modal" aria-label="閉じる">×</button>':'')+'</div>'+content+'</section></div>';
@@ -114,26 +131,32 @@ function downloadTransfer(data){
 }
 function showSettings(){
  modal='settings';
- showModal('プレイヤー設定','<div class="form"><label>プレイヤー名<input id="rename" class="text-input" maxlength="20" value="'+esc(me().name)+'"></label>'+htmButton('名前を保存','rename','primary')+'<section class="transfer-panel"><div class="spread"><h3>セーブデータ引き継ぎ</h3><span class="badge '+(state.backupEnabled?'party':'new')+'">'+(state.backupEnabled?'署名付き保存 有効':'サーバー内保存のみ')+'</span></div><p>モンスター、チケット、編成、戦績をファイルに保存し、同じアカウントで再開できます。</p><div class="transfer-buttons">'+htmButton('引き継ぎファイルを保存','export-transfer','mint')+htmButton('引き継ぎファイルを読み込み','show-import','blue')+'</div><p class="muted">'+(state.backupEnabled?'同じSAVE_SECRETが設定されていれば、サーバーデータが消えても保存時点の内容を復元できます。':'SAVE_SECRET未設定のため、ファイルは現存するサーバーデータへの接続にのみ使えます。サーバー消失後の復元はできません。')+'</p><div class="notice">引き継ぎファイルにはアカウントの接続キーが含まれます。他人に渡さないでください。</div></section></div>');
+ showModal('プレイヤー設定','<div class="form"><label>プレイヤー名<input id="rename" class="text-input" maxlength="20" value="'+esc(me().name)+'"></label>'+htmButton('名前を保存','rename','primary')+'<section class="transfer-panel"><div class="spread"><h3>セーブデータ引き継ぎ</h3><span class="badge '+(state.backupEnabled?'party':'new')+'">'+(state.backupEnabled?'署名付き保存 有効':'サーバー内保存のみ')+'</span></div><p>モンスター、チケット、編成、戦績をファイルに保存し、同じアカウントで再開できます。</p><div class="transfer-buttons">'+htmButton('引き継ぎファイルを保存','export-transfer','mint')+htmButton('引き継ぎファイルを読み込み','show-import','blue')+'</div><p class="muted">'+(state.backupEnabled?'同じSAVE_SECRETが設定されていれば、サーバーデータが消えても保存時点の内容を復元できます。'+(state.autoBackupAvailable===false?' 大量のBOXはブラウザに自動バックアップできません。こまめに引き継ぎファイル（.mfsave）を保存してください。':'')+'':'SAVE_SECRET未設定のため、ファイルは現存するサーバーデータへの接続にのみ使えます。サーバー消失後の復元はできません。')+'</p><div class="notice">引き継ぎファイルにはアカウントの接続キーが含まれます。他人に渡さないでください。</div></section></div>');
 }
 function showTransferImport(){
  if(page==='battle'||page==='waiting'){toast('対戦・マッチング画面を終了してから引き継いでください',true);return;}
  modal='import';
- showModal('セーブデータ引き継ぎ','<div class="form"><p>以前保存した引き継ぎファイルを選択してください。</p><label class="transfer-file">引き継ぎファイル（.json）<input type="file" id="transfer-file" accept=".json,application/json"></label><details><summary>接続キーだけで引き継ぐ（サーバーにデータがある場合）</summary><label>64文字の接続キー<input type="password" id="transfer-key" class="text-input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="接続キー"></label></details><div class="notice">サーバーに最新データがある場合、ファイルの古いデータで上書きしません。別のアカウントに切り替えても現在のアカウントは削除されません。</div>'+htmButton('データを引き継ぐ','import-transfer','primary large')+'</div>');
+ showModal('セーブデータ引き継ぎ','<div class="form"><p>以前保存した引き継ぎファイルを選択してください。</p><label class="transfer-file">引き継ぎファイル（.json / .mfsave）<input type="file" id="transfer-file" accept=".json,.mfsave,application/json,application/x-ndjson"></label><details><summary>接続キーだけで引き継ぐ（サーバーにデータがある場合）</summary><label>64文字の接続キー<input type="password" id="transfer-key" class="text-input" maxlength="64" autocomplete="off" spellcheck="false" placeholder="接続キー"></label></details><div class="notice">サーバーに最新データがある場合、ファイルの古いデータで上書きしません。別のアカウントに切り替えても現在のアカウントは削除されません。</div>'+htmButton('データを引き継ぐ','import-transfer','primary large')+'</div>');
 }
 async function importTransfer(){
  if(page==='battle'||page==='waiting')throw Error('対戦終了後に引き継いでください');
  const file=document.querySelector('#transfer-file')?.files?.[0],key=document.querySelector('#transfer-key')?.value.trim();
- let data;
+ let data,stream=false;
  if(file){
+  if(file.name.toLowerCase().endsWith('.mfsave')){
+   if(file.size>1400000000)throw Error('引き継ぎファイルが大きすぎます');
+   try{data=JSON.parse((await file.slice(0,500001).text()).split('\n')[0]);}catch{throw Error('引き継ぎファイルの読み込みに失敗しました');}
+   stream=true;
+  }else{
   if(file.size>750000)throw Error('引き継ぎファイルが大きすぎます');
   try{data=JSON.parse(await file.text());}catch{throw Error('引き継ぎファイルの読み込みに失敗しました');}
+  }
  }else data={format:'monster-forge-transfer-v1',token:key,backup:null};
  if(data?.format==='monster-forge-legacy-v1')throw Error('旧版の未署名ファイルです。管理者が署名してから読み込んでください（README参照）');
- if(data?.format!=='monster-forge-transfer-v1'||typeof data.token!=='string'||!/^[0-9a-f]{64}$/.test(data.token))throw Error('引き継ぎファイルまたは接続キーが正しくありません');
+ if(data?.format!==(stream?'monster-forge-transfer-v2':'monster-forge-transfer-v1')||typeof data.token!=='string'||!/^[0-9a-f]{64}$/.test(data.token))throw Error('引き継ぎファイルまたは接続キーが正しくありません');
  if(me()&&data.token!==token&&!confirm('別のアカウントに切り替えます。現在のアカウントも再開できるよう、先に引き継ぎファイルを保存しておくことをおすすめします。続行しますか？'))return;
  // Validate the new account independently, before replacing the active connection key.
- const resp=await fetch('/api/transfer/import',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+data.token},cache:'no-store',body:JSON.stringify({format:data.format,backup:typeof data.backup==='string'?data.backup:null})});
+ const resp=await fetch(stream?'/api/transfer/import-stream':'/api/transfer/import',{method:'POST',headers:{'Content-Type':stream?'application/x-ndjson':'application/json',Authorization:'Bearer '+data.token},cache:'no-store',body:stream?file:JSON.stringify({format:data.format,backup:typeof data.backup==='string'?data.backup:null})});
  let result;try{result=await resp.json();}catch{throw Error('サーバーから応答がありません');}
  if(!resp.ok)throw Error(result.error||'引き継ぎに失敗しました');
  token=data.token;
@@ -145,14 +168,14 @@ async function importTransfer(){
  toast('引き継ぎ完了：'+me().name+(result.restored?'（バックアップから復元）':''));
 }
 function closeModal(){if(modal==='overflow'||modal==='loading')return;modalRoot.innerHTML='';modal=null;if(me()?.pending.length)showOverflow();}
-function findMonster(id){return me()?.box.find(m=>m.id===id)||me()?.pending.find(m=>m.id===id)||getMons().find(m=>m.uid===id)||lastGenerated.find(m=>m.id===id);}
+function findMonster(id){return boxData?.items.find(m=>m.id===id)||userParty().find(m=>m.id===id)||me()?.box.find(m=>m.id===id)||me()?.pending.find(m=>m.id===id)||getMons().find(m=>m.uid===id)||lastGenerated.find(m=>m.id===id);}
 let lastGenerated=[];
 function showDetail(m){
  modal='detail';showModal(esc(m.name),'<div class="detail"><div><img class="detail-art" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="numstats"><div><small>HP</small>'+num(m.maxHp||m.hp)+'</div><div><small>ATK</small>'+m.atk+'</div><div><small>SPD</small>'+m.spd+'</div></div></div><div class="stack"><div class="row"><span class="badge">'+esc(m.species)+'</span>'+rankBadge(m)+'<span class="badge ai">'+(m.source==='ai'?'AI生成':'ランダム生成')+'</span></div><p>'+esc(m.lore)+'</p><p><strong>生成単語：</strong>'+esc(m.words.join(' × ')||'なし')+'</p><p><strong>属性：</strong>'+esc(m.elements.join('・')||'なし')+'　<strong>弱点：</strong>'+esc(m.weaknesses.join('・')||'なし')+'</p><div><h3>特性 ('+traits(m).length+'/3)</h3>'+(traits(m).length?traits(m).map(p=>'<div class="skill-row"><strong>'+esc(p.name)+'</strong><small>'+esc(p.description)+'</small></div>').join(''):'<p>なし</p>')+'</div><div><h3>技一覧</h3><div class="skill-row"><strong>通常攻撃</strong><small>敵1体にATKの100%のダメージ</small></div>'+m.skills.map(s=>'<div class="skill-row"><strong>'+esc(s.name)+'</strong><small>'+esc(s.description)+' ／ CT '+s.cooldown+'</small></div>').join('')+'</div></div></div>');
 }
 function showOverflow(){
  const u=me(),m=u?.pending[0];if(!m)return;
- modal='overflow';showModal('モンスターBOXがいっぱいです','<div class="overflow-head">'+card(m,htmButton('新規を削除','discard','danger small','data-id="'+esc(m.id)+'"'),'<span class="badge new">新規</span>')+'<div class="stack"><h3 class="danger-note">50 / 50　上限到達</h3><p>新しく入手した個体か、BOX内の1体を削除してください。</p><p class="muted">未処理：'+u.pending.length+'体。編成中の個体を削除した場合はパーティーからも外れます。</p></div></div><div class="result-grid">'+u.box.map(x=>card(x,htmButton('削除して入替','discard','danger small','data-id="'+esc(x.id)+'"'))).join('')+'</div>',true,false);
+ modal='overflow';showModal('モンスターBOXがいっぱいです','<div class="overflow-head">'+card(m,htmButton('新規を削除','discard','danger small','data-id="'+esc(m.id)+'"'),'<span class="badge new">新規</span>')+'<div class="stack"><h3 class="danger-note">'+fmt(boxCount())+' / '+fmt(BOX_LIMIT)+'　上限到達</h3><p>新しく入手した個体か、BOX内の1体を削除してください。</p><p class="muted">未処理：'+u.pending.length+'体。編成中の個体を削除した場合はパーティーからも外れます。</p></div></div>'+toolbar()+'<div id="overflow-pager">'+pager()+'</div><div id="overflow-grid" class="result-grid">'+overflowCards()+'</div>',true,false);void loadBox();
 }
 function showResults(mons){lastGenerated=mons;modal='results';showModal('召喚結果 · '+mons.length+'体','<div class="summon-ranks"><span>禁忌 '+mons.filter(m=>rank(m)==='禁忌').length+'体</span><span>異常 '+mons.filter(m=>rank(m)==='異常').length+'体</span><span>通常 '+mons.filter(m=>rank(m)==='通常').length+'体</span></div><div class="result-grid">'+mons.map(m=>card(m,detailBtn(m),'<span class="badge new">NEW</span>')).join('')+'</div><div class="spread" style="margin-top:20px"><span class="muted">'+mons.filter(m=>m.source==='ai').length+'体 AI生成 / '+mons.filter(m=>m.source!=='ai').length+'体 ランダム生成</span>'+htmButton('閉じる','close-modal','primary')+'</div>',true);}
 function showLoading(text){modal='loading';showModal(text,'<div class="loading-page" style="min-height:160px"><div class="spinner"></div><p>しばらくお待ちください…</p></div>',false,false);}
@@ -161,21 +184,23 @@ function acceptBattle(r){if(battle?.id===r.battle.id&&r.battle.version<lastVersi
 async function loadBattle(){page='battle';lastVersion=-1;selectedSkill=0;selectedTarget=null;render();const r=await api('battle');acceptBattle(r);}
 async function run(task){
  if(busy)return;busy=true;
- try{await task();}catch(e){clearLoading();toast(e.message,true);}finally{busy=false;if(me())render();}
+ try{await task();}catch(e){clearLoading();toast(e.message,true);}finally{busy=false;if(me()){render();void loadBox();}}
 }
-async function start(mode){if(!userParty().length){toast('1体以上のパーティーを編成してください',true);navigate(me().box.length?'party':'summon');return;}await run(async()=>{showLoading(mode==='boss'?'ボスを生成中':'対戦相手を生成中');updateState(await api('start',{mode}));clearLoading();await loadBattle();});}
-app.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.value;const g=document.querySelector('#monster-grid');if(g)g.innerHTML=gridCards(page==='party');}});
-app.addEventListener('change',e=>{if(e.target.id==='sort'){sort=e.target.value;document.querySelector('#monster-grid').innerHTML=gridCards(page==='party');}});
+async function start(mode){if(!userParty().length){toast('1体以上のパーティーを編成してください',true);navigate(boxCount()?'party':'summon');return;}await run(async()=>{showLoading(mode==='boss'?'ボスを生成中':'対戦相手を生成中');updateState(await api('start',{mode}));clearLoading();await loadBattle();});}
+document.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.value;boxPage=1;boxReq++;clearTimeout(boxTimer);boxTimer=setTimeout(loadBox,250);}});
+document.addEventListener('change',e=>{if(e.target.id==='sort'){sort=e.target.value;boxPage=1;clearTimeout(boxTimer);void loadBox();}});
 document.addEventListener('click',e=>{
  const el=e.target.closest('[data-nav],[data-action]');if(!el||el.disabled)return;e.preventDefault();
  if(el.dataset.nav){navigate(el.dataset.nav);return;}
  const a=el.dataset.action,id=el.dataset.id;
+ if(['box-prev','box-next','box-jump'].includes(a)){const pages=boxData?.pages||Math.ceil(boxCount()/50)||1;boxPage=Math.max(1,Math.min(pages,a==='box-prev'?boxPage-1:a==='box-next'?boxPage+1:Math.floor(Number(document.querySelector('#box-jump')?.value)||1)));void loadBox();return;}
+
  if(a.startsWith('to-')){navigate(a.slice(3));return;}
  if(a==='close-modal'){closeModal();return;}
  if(a==='settings'){showSettings();return;}
  if(a==='show-import'){showTransferImport();return;}
  if(a==='import-transfer')return run(importTransfer);
- if(a==='export-transfer')return run(async()=>{const data=await api('transfer/export');saveBackup(data);downloadTransfer(data);toast(data.backup?'引き継ぎファイルを保存しました':'接続キーを保存しました（サーバー消失時の復元は不可）',!data.backup);});
+ if(a==='export-transfer')return run(async()=>{const data=await api('transfer/export');if(data.large){const r=await fetch('/api/transfer/download',{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!r.ok)throw Error('引き継ぎファイルの保存に失敗しました');const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='monster-forge-save-'+new Date().toISOString().slice(0,10)+'.mfsave';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('引き継ぎファイルを保存しました');return;}saveBackup(data);downloadTransfer(data);toast(data.backup?'引き継ぎファイルを保存しました':'接続キーを保存しました（サーバー消失時の復元は不可）',!data.backup);});
  if(a==='export-cached')return run(async()=>{if(!token)throw Error('保存データがありません');const backup=localStorage.getItem('mf-backup-'+token);downloadTransfer({format:'monster-forge-transfer-v1',gameVersion:'legacy',token,backup,exportedAt:new Date().toISOString()});toast(backup?'旧バックアップを保存しました':'接続キーのみ保存しました',!backup);});
 
  if(a==='create-guest')return run(async()=>{if(token&&!me()&&!confirm('以前の接続キーがあります。先に旧データを書き出しておくことをおすすめします。新しいゲームを開始しますか？'))return;const r=await api('guest',{name:document.querySelector('#new-name').value});token=r.token;localStorage.setItem('mf-token',token);updateState(r);navigate('summon');});
@@ -211,7 +236,7 @@ setInterval(poll,850);
 setInterval(()=>{const t=document.querySelector('#countdown');if(t&&battle?.status==='active')t.textContent=Math.max(0,Math.ceil((battle.deadline-Date.now())/1000))+'s';},250);
 (async()=>{
  if(!token){renderLogin();return;}
- try{let loaded;try{loaded=await api('state');}catch(err){const backup=localStorage.getItem('mf-backup-'+token);if(err.status!==401||!backup)throw err;loaded=await api('restore',{backup});toast('ブラウザの保存データから復元しました');}
+ try{let loaded;try{loaded=await api('state');}catch(err){const backup=localStorage.getItem('mf-backup-'+token);if(err.status!==401||!backup)throw err;if(localStorage.getItem(staleKey())){err.message='最新の自動バックアップがありません。保存済みの引き継ぎファイルを読み込んでください。';throw err;}loaded=await api('restore',{backup});toast('ブラウザの保存データから復元しました');}
  updateState(loaded);if(state.battleStatus==='active'||state.battleStatus==='finished')await loadBattle();else{page=state.queue||state.room?'waiting':me().initial?'summon':'home';render();if(me().pending.length)showOverflow();}}
  catch(e){if(e.status===401){renderLogin(e.message);return;}app.innerHTML=empty('接続できませんでした',esc(e.message),'<button class="btn primary" data-action="reload">再読み込み</button>');}
 })();

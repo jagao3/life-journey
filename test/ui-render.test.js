@@ -20,4 +20,7 @@ test('画面テンプレートの実行とエスケープ',()=>{
  vm.runInContext('battle=fixtureBattle;page="battle";render()',ctx);
  assert.match(nodes['#app'].innerHTML,/ONLINE BATTLE/);
  vm.runInContext('showDetail(state.user.box[0])',ctx);assert.match(nodes['#modal-root'].innerHTML,/技一覧/);
+ vm.runInContext('state.user.partyMons=userParty();boxData={items:state.user.box,page:4000,pages:4000,total:200000};state.user.boxCount=200000;state.user.box=[];page="box";render()',ctx);
+ assert.match(nodes['#app'].innerHTML,/200,000/);assert.match(nodes['#app'].innerHTML,/4,000/);assert.equal((nodes['#app'].innerHTML.match(/<article class="monster /g)||[]).length,10);
+ vm.runInContext('page="party";render()',ctx);assert.match(nodes['#app'].innerHTML,/編成 5/);
 });
