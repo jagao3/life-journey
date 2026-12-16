@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {Store} from '../lib/store.js';
+import {procedural} from '../lib/generator.js';
+
+test('API: 初回10連・上限50・削除・オンライン対戦・ボス報酬', {timeout:30000},async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'forge-api-'));
+ const db=new Store(dir);
+ const strong=db.create('ボス検証');
+ strong.user.initial=false;strong.user.tickets=0;
+ strong.user.box=[{...procedural(),hp:100000,atk:100000,spd:9999,skills:[]}];strong.user.party=[strong.user.box[0].id];
+ const full=db.create('BOX検証');full.user.initial=false;full.user.box=Array.from({length:50},procedural);full.user.tickets=2;full.user.party=[full.user.box[0].id];db.save();
+ const port=31350+Math.floor(Math.random()*1000);
+ const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:String(port),DATA_DIR:dir,OPENAI_API_KEY:''},stdio:['ignore','pipe','pipe']});
+ try{
+  const ready=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('server exited');})]);assert.match(String(ready[0]),/running/);
+  async function req(p,token='',body){
+    const r=await fetch('http://127.0.0.1:'+port+'/api/'+p,{headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
+    const data=await r.json();return {status:r.status,data};
+  }
+  const newA=(await req('guest','',{name:'Alice'})).data;
+  const newB=(await req('guest','',{name:'Bob'})).data;
+  for(const player of [newA,newB]){
+    assert.equal(player.user.tickets,10);assert.equal((await req('summon',player.token,{count:1})).status,400);
+    const r=(await req('summon',player.token,{count:10})).data;
+    assert.equal(r.user.tickets,0);assert.equal(r.user.box.length,10);assert.equal(r.user.party.length,5);assert.equal(r.generated.length,10);
+    assert.equal((await req('party',player.token,{ids:r.user.box.slice(0,6).map(m=>m.id)})).status,400);
+  }
+  let f=(await req('summon',full.token,{count:1})).data;assert.equal(f.user.box.length,50);assert.equal(f.user.pending.length,1);
+  f=(await req('discard',full.token,{id:f.user.pending[0].id})).data;assert.equal(f.user.pending.length,0);assert.equal(f.user.box.length,50);
+  f=(await req('summon',full.token,{count:1})).data;const old=f.user.box[0].id,newId=f.user.pending[0].id;
+  f=(await req('discard',full.token,{id:old})).data;assert.equal(f.user.box.length,50);assert.ok(!f.user.box.some(m=>m.id===old));assert.ok(f.user.box.some(m=>m.id===newId));assert.ok(!f.user.party.includes(old));
+  const q=(await req('queue',newA.token,{})).data;assert.equal(q.queue,true);
+  const matched=(await req('queue',newB.token,{})).data;assert.equal(matched.battleStatus,'active');
+  const ba=(await req('battle',newA.token)).data.battle,bb=(await req('battle',newB.token)).data.battle;assert.equal(ba.id,bb.id);assert.notEqual(ba.self,bb.self);
+  const wrong=ba.isTurn?newB:newA;assert.equal((await req('action',wrong.token,{battleId:ba.id,version:ba.version,skill:0,target:'x'})).status,400);
+  const turn=ba.isTurn?newA:newB,view=ba.isTurn?ba:bb;
+  const action=(await req('action',turn.token,{battleId:view.id,version:view.version,skill:0,target:view.skills[0].targets[0]}));assert.equal(action.status,200);
+  assert.equal((await req('action',turn.token,{battleId:view.id,version:view.version,skill:0,target:view.skills[0].targets[0]})).status,409);
+  await req('forfeit',newA.token,{});assert.equal((await req('battle',newB.token)).data.battle.winner,bb.self);
+  await req('leave',newA.token,{});await req('leave',newB.token,{});
+  const room=(await req('room',newA.token,{})).data.room;assert.ok(room);assert.equal((await req('join',newB.token,{code:room})).data.battleStatus,'active');
+  await req('forfeit',newB.token,{});
+  const boss=await req('start',strong.token,{mode:'boss'});assert.equal(boss.status,200);
+  const bv=(await req('battle',strong.token)).data.battle;assert.equal(bv.isTurn,true);
+  const result=(await req('action',strong.token,{battleId:bv.id,version:bv.version,skill:0,target:bv.skills[0].targets[0]})).data;
+  assert.equal(result.battle.status,'finished');assert.equal(result.user.tickets,3);assert.equal(result.battle.reward,3);
+  assert.equal((await req('battle',strong.token)).data.user.tickets,3);
+  const persisted=new Store(dir).byToken(strong.token);assert.equal(persisted.tickets,3);
+  const html=await fetch('http://127.0.0.1:'+port+'/');assert.equal(html.status,200);assert.match(await html.text(),/MONSTER FORGE/);
+ }finally{child.kill();await once(child,'exit').catch(()=>{});fs.rmSync(dir,{recursive:true,force:true});}
+});

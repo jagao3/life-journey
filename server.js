@@ -1,30 +1,186 @@
-'use strict';
-const http=require('node:http');
-const fs=require('node:fs');
-const path=require('node:path');
-const {randomBytes,randomInt}=require('node:crypto');
-const G=require('./game');
-const rooms=new Map();
-const colors=['#e45d55','#2585d6','#24a47f','#c58b14','#8b64d2','#d365a1'];
-const token=()=>randomBytes(24).toString('hex');
-const nameOf=v=>String(v??'').trim().slice(0,18)||'プレイヤー';
-const roomCode=()=>{let code;do{code=Array.from({length:6},()=> 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(32)]).join('');}while(rooms.has(code));return code;};
-function add(r,name,t){const p=G.createPlayer(randomBytes(6).toString('hex'),nameOf(name),colors[r.players.length]);r.players.push(p);r.owners[p.id]=t;return p;}
-function view(r,t){return {code:r.code,mode:r.mode,host:r.host===t,mine:r.players.filter(p=>r.owners[p.id]===t).map(p=>p.id),players:r.players,game:r.game?{...r.game,queue:undefined,treasurePool:undefined,players:r.players.map(p=>({...p,net:G.net(p)}))}:null,revision:r.rev};}
-function auth(b){let r=rooms.get(String(b.code||'').toUpperCase());if(!r)throw Error('ルームが見つかりません。終了またはサーバー再起動の可能性があります。');if(!Object.values(r.owners).includes(b.token))throw Error('このルームの参加権限がありません');r.touched=Date.now();return r;}
-function respond(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));}
-async function body(req){let parts=[],n=0;for await(const part of req){n+=part.length;if(n>16000)throw Error('データが大きすぎます');parts.push(part);}return JSON.parse(Buffer.concat(parts).toString()||'{}');}
-const files={'/board.css':['board.css','text/css; charset=utf-8'],'/board.js':['board.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/mobile.css':['mobile.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8']};
-const server=http.createServer(async(req,res)=>{try{let url=new URL(req.url,'http://localhost');if(req.method==='GET'&&url.pathname==='/health')return respond(res,200,{ok:true});if(req.method==='GET'&&url.pathname==='/api/config')return respond(res,200,{board:G.board,business:G.business,forest:G.forest,jobs:G.jobs,houses:G.houses,treasures:G.treasures});if(req.method==='GET'&&files[url.pathname]){let [f,type]=files[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff','Cache-Control':'no-cache'});return res.end(fs.readFileSync(path.join(__dirname,'public',f)));}if(req.method!=='POST'||!url.pathname.startsWith('/api/'))return respond(res,404,{error:'Not found'});
-const b=await body(req);let r,t;
-if(url.pathname==='/api/create'){if(rooms.size>=500)throw Error('ルームが満員です');t=token();r={code:roomCode(),mode:b.mode==='local'?'local':'online',host:t,owners:{},players:[],game:null,rev:0,touched:Date.now()};if(r.mode==='local'){if(!Array.isArray(b.names)||b.names.length<2||b.names.length>6)throw Error('2～6人を入力してください');b.names.forEach(n=>add(r,n,t));}else add(r,b.name,t);rooms.set(r.code,r);return respond(res,200,{...view(r,t),token:t});}
-if(url.pathname==='/api/join'){r=rooms.get(String(b.code||'').trim().toUpperCase());if(!r||r.mode!=='online')throw Error('オンラインルームが見つかりません');if(r.game||r.players.length>=6)throw Error('このルームは開始済み、または満員です');t=token();add(r,b.name,t);r.rev++;r.touched=Date.now();return respond(res,200,{...view(r,t),token:t});}
-r=auth(b);t=b.token;if(url.pathname==='/api/state')return respond(res,200,view(r,t));if(b.revision!==r.rev)throw Error('状態が更新されました。もう一度操作してください');
-if(url.pathname==='/api/start'){if(t!==r.host||r.game||r.players.length<2)throw Error('開始にはホストと2人以上が必要です');for(let i=r.players.length-1;i>0;i--){const j=randomInt(i+1);[r.players[i],r.players[j]]=[r.players[j],r.players[i]];}r.game=G.newGame(r.players);r.rev++;return respond(res,200,view(r,t));}
-if(url.pathname==='/api/act'){if(!r.game)throw Error('未開始です');const p=r.game.players[r.game.turn];if(r.owners[p.id]!==t)throw Error('他のプレイヤーの番です');G.act(r.game,p.id,b.action,b.value);r.rev++;return respond(res,200,view(r,t));}
-if(url.pathname==='/api/leave'){if(r.game&&!r.game.finished)throw Error('進行中のゲームです。再入室用にこのタブを保管してください');if(t===r.host||r.game?.finished){if(t===r.host)rooms.delete(r.code);return respond(res,200,{ok:true});}r.players=r.players.filter(p=>r.owners[p.id]!==t);for(const id of Object.keys(r.owners))if(r.owners[id]===t)delete r.owners[id];r.rev++;return respond(res,200,{ok:true});}
-return respond(res,404,{error:'Not found'});
-}catch(e){return respond(res,400,{error:e.message||'操作に失敗しました'});}});
-setInterval(()=>{for(const [code,r] of rooms)if(Date.now()-r.touched>6*60*60*1000)rooms.delete(code);},60000).unref();
-if(require.main===module){const port=Number(process.env.PORT)||3000;server.listen(port,'0.0.0.0',()=>console.log(`Life Journey: http://localhost:${port}`));}
-module.exports=server;
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {randomBytes} from 'node:crypto';
+import {Store,publicUser} from './lib/store.js';
+import {generate,procedural,clean} from './lib/generator.js';
+import {createBattle,battleView,act,autoAct,finish} from './lib/battle.js';
+
+const root=path.dirname(fileURLToPath(import.meta.url)), store=new Store();
+const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=new Map(),seen=new Map(),rates=new Map(),guestRates=new Map(),cpuDue=new Map();
+const PORT=Number(process.env.PORT||3000);
+const fail=(message,status=400)=>Object.assign(Error(message),{status});
+function send(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));}
+async function body(req){let content='';for await(const chunk of req){content+=chunk;if(content.length>(req.url==='/api/restore'?260000:16000))throw fail('リクエストが大きすぎます',413);}try{return content?JSON.parse(content):{};}catch{throw fail('JSON形式が不正です');}}
+function current(u){const id=active.get(u.id);return id?matches.get(id):null;}
+function assertIdle(u){if(locks.has(u.id))throw fail('処理中です。しばらくお待ちください',409);if(current(u)?.status==='active')throw fail('対戦中は変更できません',409);}
+function removeWait(u){queue.delete(u.id);for(const [code,r] of rooms)if(r.user.id===u.id)rooms.delete(code);}
+function state(u,token){
+  const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
+  return {user:publicUser(u),backup:store.backup(token),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'1.0'};
+}
+const getTeam=u=>u.party.map(id=>u.box.find(m=>m.id===id)).filter(Boolean).slice(0,5);
+function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
+function registerBattle(b){matches.set(b.id,b);for(const id of b.players)if(id)active.set(id,b.id);return b;}
+function startPvp(a,c){
+  const ta=ensureParty(a),tc=ensureParty(c);removeWait(a);removeWait(c);
+  return registerBattle(createBattle({mode:'pvp',players:[a.id,c.id],teams:[ta,tc],names:[a.name,c.name]}));
+}
+function settle(b){
+  if(b.status!=='finished'||b.rewarded)return;b.rewarded=true;cpuDue.delete(b.id);
+  for(let i=0;i<b.players.length;i++){
+    const uid=b.players[i];if(!uid)continue;
+    const u=Object.values(store.data.users).find(x=>x.id===uid);if(!u)continue;
+    if(b.winner===null)u.stats.draws++;
+    else if(b.winner===i){
+      if(b.mode==='boss'){u.tickets+=3;u.stats.bossWins++;}
+      else if(b.mode==='pvp')u.stats.pvpWins++;
+      else u.stats.cpuWins++;
+    }
+  }
+  store.save();
+}
+function flushPending(u){
+  while(u.pending.length&&u.box.length<50){
+    const m=u.pending.shift();u.box.push(m);if(u.initial&&u.party.length<5)u.party.push(m.id);
+  }
+  if(!u.pending.length&&u.initial&&u.stats.summons>=10)u.initial=false;
+}
+function throttle(key,map,limit,window){
+  const now=Date.now();let r=map.get(key);if(!r||now-r.at>window)r={at:now,n:0};r.n++;map.set(key,r);
+  if(r.n>limit)throw fail('リクエストが多すぎます。少し時間を置いてください',429);
+}
+function ip(req){return String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',').pop().trim();}
+const files=new Map([['/','index.html'],['/index.html','index.html'],['/style.css','style.css'],['/app.js','app.js']]);
+const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webp':'image/webp'};
+const server=http.createServer(async(req,res)=>{
+  try{
+    const url=new URL(req.url,'http://localhost'),p=url.pathname;
+    if(p==='/health')return send(res,200,{ok:true});
+    if(!p.startsWith('/api/')){
+      const file=files.get(p)||(/^\/art\/[0-7]\.webp$/.test(p)?p.slice(1):null);
+      if(!file||!['GET','HEAD'].includes(req.method)){res.writeHead(404);return res.end('Not found');}
+      const out=path.join(root,'public',file);
+      res.writeHead(200,{'Content-Type':types[path.extname(out)],'Cache-Control':file.endsWith('.webp')?'public, max-age=86400':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"});
+      if(req.method==='HEAD')return res.end();return fs.createReadStream(out).pipe(res);
+    }
+    if(p==='/api/guest'&&req.method==='POST'){
+      throttle(ip(req),guestRates,15,3600000);const data=await body(req);
+      const {token,user}=store.create(clean(data.name,20)||'召喚士');
+      return send(res,200,{token,...state(user,token)});
+    }
+    const token=String(req.headers.authorization||'').replace(/^Bearer /,'');
+    if(p==='/api/restore'&&req.method==='POST'){
+      throttle(ip(req),guestRates,15,3600000);const d=await body(req);
+      const restored=store.restore(token,d.backup);
+      if(!restored)throw fail('復元できませんでした。SAVE_SECRETの設定や保存データを確認してください',401);
+      return send(res,200,state(restored,token));
+    }
+    const u=store.byToken(token);if(!u)throw fail('セーブデータに接続できません。新しく開始するか、保存先を確認してください',401);
+    seen.set(u.id,Date.now());throttle(u.id,rates,300,60000);
+    if(req.method==='GET'&&p==='/api/state')return send(res,200,state(u,token));
+    if(req.method==='GET'&&p==='/api/battle'){
+      const b=current(u);if(!b)throw fail('対戦が見つかりません',404);settle(b);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u),backup:b.status==='finished'?store.backup(token):null});
+    }
+    if(req.method!=='POST')throw fail('未対応の操作です',404);
+    const d=await body(req);
+    if(p==='/api/name'){assertIdle(u);const name=clean(d.name,20);if(!name)throw fail('名前を入力してください');u.name=name;store.save();}
+    else if(p==='/api/summon'){
+      assertIdle(u);removeWait(u);if(u.pending.length)throw fail('先にBOXを整理してください');const n=d.count;
+      if(![1,10].includes(n)||u.tickets<n)throw fail('チケットが不足しています');
+      if(u.initial&&n!==10)throw fail('最初は無料10連ガチャを引いてください');
+      locks.add(u.id);
+      try{const mons=await generate(n,store.canUseAI());u.tickets-=n;u.stats.summons+=n;u.pending.push(...mons);flushPending(u);store.save();return send(res,200,{...state(u,token),generated:mons});}
+      finally{locks.delete(u.id);}
+    }
+    else if(p==='/api/discard'){
+      assertIdle(u);const incoming=u.pending[0];if(!incoming||u.box.length!==50)throw fail('削除選択は不要です');
+      if(d.id===incoming.id)u.pending.shift();else{
+        const i=u.box.findIndex(m=>m.id===d.id);if(i<0)throw fail('モンスターが見つかりません');
+        u.box.splice(i,1);u.party=u.party.filter(id=>id!==d.id);u.box.push(u.pending.shift());
+      }
+      flushPending(u);store.save();
+    }
+    else if(p==='/api/delete'){
+      assertIdle(u);if(u.pending.length)throw fail('先に上限超過を解決してください');removeWait(u);
+      const i=u.box.findIndex(m=>m.id===d.id);if(i<0)throw fail('モンスターが見つかりません');
+      u.box.splice(i,1);u.party=u.party.filter(id=>id!==d.id);store.save();
+    }
+    else if(p==='/api/party'){
+      assertIdle(u);removeWait(u);
+      if(!Array.isArray(d.ids)||d.ids.length>5||new Set(d.ids).size!==d.ids.length||d.ids.some(id=>!u.box.some(m=>m.id===id)))throw fail('編成できないモンスターが含まれています');
+      if(u.pending.length)throw fail('先にBOXを整理してください');u.party=d.ids;store.save();
+    }
+    else if(p==='/api/start'){
+      assertIdle(u);const team=ensureParty(u);removeWait(u);
+      if(!['boss','cpu'].includes(d.mode))throw fail('対戦モードが不正です');
+      locks.add(u.id);try{
+        const n=d.mode==='boss'?Math.min(3,Math.max(1,Math.ceil(team.length/2))):team.length;
+        const enemies=await generate(n,store.canUseAI());
+        if(d.mode==='boss'){
+          const factor=1.4+Math.random()*.9+team.length*.38;
+          enemies[0]={...enemies[0],name:'ボス：'+enemies[0].name,hp:Math.round(enemies[0].hp*factor),atk:Math.round(enemies[0].atk*(1.05+Math.random()*.60)),boss:true};
+        }
+        registerBattle(createBattle({mode:d.mode,players:[u.id,null],teams:[team,enemies],names:[u.name,d.mode==='boss'?'異界のボス':'CPU'] }));return send(res,200,state(u,token));
+      }finally{locks.delete(u.id);}
+    }
+    else if(p==='/api/queue'){
+      assertIdle(u);ensureParty(u);removeWait(u);active.delete(u.id);
+      for(const [id,r] of queue){if(id===u.id||Date.now()-r.at>120000||Date.now()-(seen.get(id)||0)>20000||locks.has(id)||current(r.user)?.status==='active'){queue.delete(id);continue;}
+        startPvp(u,r.user);return send(res,200,state(u,token));
+      }
+      queue.set(u.id,{user:u,at:Date.now()});
+    }
+    else if(p==='/api/room'){
+      assertIdle(u);ensureParty(u);removeWait(u);active.delete(u.id);
+      let code;do{code=randomBytes(3).toString('hex').toUpperCase();}while(rooms.has(code));
+      rooms.set(code,{user:u,at:Date.now()});
+    }
+    else if(p==='/api/join'){
+      assertIdle(u);ensureParty(u);const code=String(d.code||'').toUpperCase().trim(),r=rooms.get(code);
+      if(!r||Date.now()-r.at>600000||Date.now()-(seen.get(r.user.id)||0)>25000||r.user.id===u.id||locks.has(r.user.id)||current(r.user)?.status==='active')throw fail('参加できるルームがありません');
+      startPvp(r.user,u);
+    }
+    else if(p==='/api/cancel')removeWait(u);
+    else if(p==='/api/action'){
+      const b=current(u);if(!b||b.id!==d.battleId)throw fail('対戦が見つかりません');if(d.version!==b.version)throw fail('行動順が更新されました',409);
+      try{act(b,b.players.indexOf(u.id),d.skill,d.target);}catch(e){throw fail(e.message);}
+      settle(b);return send(res,200,{battle:battleView(b,u.id),user:publicUser(u),backup:b.status==='finished'?store.backup(token):null});
+    }
+    else if(p==='/api/forfeit'){
+      const b=current(u);if(b?.status==='active')finish(b,1-b.players.indexOf(u.id),u.name+'が降参しました');if(b)settle(b);
+    }
+    else if(p==='/api/leave'){
+      const b=current(u);if(b?.status==='active')throw fail('対戦中は退出できません。降参してください');active.delete(u.id);removeWait(u);
+    }
+    else throw fail('未対応の操作です',404);
+    return send(res,200,state(u,token));
+  }catch(e){if(e.status===undefined)console.error(e);if(!res.headersSent)send(res,e.status||500,{error:e.status?e.message:'サーバー処理中にエラーが発生しました'});else res.end();}
+});
+setInterval(()=>{
+  const now=Date.now();
+  for(const b of matches.values()){
+    if(b.status==='active'){
+      try{
+        const side=Number(b.actor?.split('-')[0]);
+        if(b.mode==='pvp'){
+          const disconnected=b.players.findIndex(id=>now-(seen.get(id)||b.created)>120000);
+          if(disconnected>=0){finish(b,1-disconnected,'接続が切断されました');settle(b);continue;}
+        }
+        if(b.players[side]===null){
+          const old=cpuDue.get(b.id);
+          if(!old||old.version!==b.version)cpuDue.set(b.id,{version:b.version,at:now+850});
+          else if(now>=old.at)autoAct(b,side);
+        } else if(now>=b.deadline){b.logs.push('行動時間切れ：自動行動');autoAct(b,side);}
+        settle(b);
+      }catch(e){console.error('Battle tick:',e);finish(b,null,'処理エラー');settle(b);}
+    }
+    else if(now-b.lastUpdate>1800000){matches.delete(b.id);for(const id of b.players)if(active.get(id)===b.id)active.delete(id);}
+  }
+  for(const [id,r] of queue)if(now-r.at>120000||now-(seen.get(id)||0)>22000)queue.delete(id);
+  for(const [code,r] of rooms)if(now-r.at>600000||now-(seen.get(r.user.id)||0)>27000)rooms.delete(code);
+  for(const [id,r] of rates)if(now-r.at>120000)rates.delete(id);
+  for(const [id,r] of guestRates)if(now-r.at>3600000)guestRates.delete(id);
+},250).unref();
+server.listen(PORT,'0.0.0.0',()=>console.log('Monster Forge Arena running on port '+PORT));

@@ -1,46 +1,168 @@
-'use strict';
-const $=id=>document.getElementById(id);
+const app=document.querySelector('#app'),modalRoot=document.querySelector('#modal-root'),nav=document.querySelector('#nav'),account=document.querySelector('#account'),toastEl=document.querySelector('#toast');
+let token=localStorage.getItem('mf-token')||'',state=null,battle=null,page='home',busy=false,modal=null,selectedSkill=0,selectedTarget=null,lastVersion=-1,filter='',sort='new',lastToast=0,lastErrorAt=0,polling=false,requesting=false;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const money=n=>`${n<0?'-':''}$${Math.abs(n).toLocaleString('en-US')}`;
-let mode='create',session=null,state=null,config=null,busy=false,polling=false,lastRoll=0,rotation=0;
-try{session=JSON.parse(sessionStorage.getItem('life-session')||'null');}catch{}
-function saveSession(s){session=s;if(s)sessionStorage.setItem('life-session',JSON.stringify(s));else sessionStorage.removeItem('life-session');}
-async function api(name,data={}){const response=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store'});let v;try{v=await response.json();}catch{throw Error('サーバーに接続できません。再読み込みしてください。');}if(!response.ok)throw Error(v.error||'通信エラー');return v;}
-function apply(v){if(!state||state.code!==v.code||v.revision>=state.revision){const changed=!state||state.code!==v.code||v.revision!==state.revision;state=v;if(changed)render();}}
-async function command(name,extra={}){if(busy||!session)return;busy=true;BoardView.lockRoll();const buttons=[...$('actions').querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);const err=$('game').hidden?$('homeError'):$('gameError');err.textContent='';try{const v=await api(name,{...session,revision:state?.revision,...extra});if(name==='leave'){saveSession(null);state=null;show('home');}else apply(v);}catch(e){err.textContent=e.message;if(name==='start')alert(e.message);if(name==='leave')alert(e.message);}finally{busy=false;buttons.forEach(b=>b.disabled=false);BoardView.unlockRoll();}}
-const mobileMedia=matchMedia('(max-width:820px), (max-width:1000px) and (pointer:coarse)');
-let previousTurn='',displayMap=[];
-function setView(view,scroll=true){$('game').dataset.view=view;document.querySelectorAll('.mobile-nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));if(scroll&&mobileMedia.matches)window.scrollTo(0,0);if(view==='map')requestAnimationFrame(()=>BoardView.open());}
-function show(screen){const wasHidden=$(screen).hidden;for(const id of ['home','lobby','game'])$(id).hidden=id!==screen;if(wasHidden){if(screen==='game'){previousTurn='';setView('play',false);}window.scrollTo(0,0);}}
-document.querySelector('.mobile-nav').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(b)setView(b.dataset.view);});
-$('closeTile').onclick=()=>$('tileDialog').close();
-$('board').addEventListener('click',e=>{const tile=e.target.closest('[data-index]');if(!tile||!state?.game)return;const i=Number(tile.dataset.index),t=displayMap[i];if(!t)return;$('tileTitle').textContent=`${i} / ${t.name}`;$('tileDescription').textContent=t.desc;$('tileOccupants').textContent='現在のコマ：'+(state.game.players.filter(o=>o.pos===i&&o.status!=='frontier').map(o=>o.name).join('、')||'なし');$('tileDialog').showModal();});
-function updateMobile(g,p,mine,map){const self=state.mode==='local'?p:g.players.find(o=>state.mine.includes(o.id));$('mobileTurnLabel').textContent=g.finished?'ゲーム終了':mine?'あなたの操作':'相手の操作';$('mobileTurnName').textContent=g.finished?'結果発表':p.name+' の番';$('mobileCashLabel').textContent=state.mode==='local'?'操作中の所持金':'あなたの所持金';$('mobileCash').textContent=self?money(self.cash):'–';$('mobileLocation').textContent=p.status==='frontier'?'現在地：開拓地':`現在地：${p.pos} / ${map[p.pos]?.name||'ゴール'}`;$('mobileRecent').textContent=g.logs[0]||'まだイベントはありません。';const key=`${state.code}:${p.id}:${g.finished?'finish':g.phase==='choice'?'choice':'turn'}`;if(key!==previousTurn){if(g.finished||(mine&&(previousTurn.split(':')[1]!==p.id||g.phase==='choice'))){setView('play',true);}previousTurn=key;}document.querySelector('.mobile-nav [data-view=play]').classList.toggle('attention',mine&&!g.finished);}
-
-function setMode(m){mode=m;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));$('localInputs').hidden=m!=='local';$('onlineInputs').hidden=m==='local';$('codeLabel').hidden=m!=='join';$('entrySubmit').textContent=m==='local'?'ゲームを準備する →':m==='join'?'ルームに参加する →':'ルームを作る →';$('homeError').textContent='';}
-function localNames(){const old=[...$('localNames').querySelectorAll('input')].map(x=>x.value);$('localNames').innerHTML=Array.from({length:Number($('count').value)},(_,i)=>`<label>プレイヤー ${i+1}<input maxlength="18" value="${esc(old[i]??'プレイヤー'+(i+1))}"></label>`).join('');}
-$('tabs').addEventListener('click',e=>{if(e.target.dataset.mode)setMode(e.target.dataset.mode);});$('count').addEventListener('change',localNames);localNames();
-$('entryForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;$('entrySubmit').disabled=true;$('homeError').textContent='';try{if(mode!=='local'&&!$('name').value.trim())throw Error('プレイヤー名を入力してください');let payload=mode==='local'?{mode:'local',names:[...$('localNames').querySelectorAll('input')].map(i=>i.value)}:mode==='join'?{code:$('code').value.trim(),name:$('name').value}:{mode:'online',name:$('name').value};const v=await api(mode==='join'?'join':'create',payload);saveSession({code:v.code,token:v.token});state=null;lastRoll=0;rotation=0;apply(v);}catch(e){$('homeError').textContent=e.message;}finally{busy=false;$('entrySubmit').disabled=false;}});
-$('startBtn').onclick=()=>command('start');$('leaveLobby').onclick=()=>command('leave');$('exitGame').onclick=()=>{if(state?.game?.finished){command('leave');return;}if(confirm('退出するとゲームが進まなくなる場合があります。このタブで再読み込みすると復帰できます。タイトルに戻り、参加情報を消去しますか？')){saveSession(null);state=null;show('home');}};
-$('copyCode').onclick=async()=>{try{await navigator.clipboard.writeText(state.code);$('copyCode').textContent='コピー済み';setTimeout(()=>$('copyCode').textContent='コピー',1200);}catch{prompt('ルーム番号をコピーしてください',state.code);}};
-$('shareRoom').onclick=async()=>{if(!state||state.mode!=='online')return;const url=new URL(location.origin);url.searchParams.set('room',state.code);const data={title:'LIFE JOURNEY',text:'人生すごろくで一緒に遊ぼう！',url:url.href};if(navigator.share){try{await navigator.share(data);return;}catch(e){if(e.name==='AbortError')return;}}try{await navigator.clipboard.writeText(url.href);$('shareRoom').textContent='招待リンクをコピーしました';setTimeout(()=>$('shareRoom').textContent='招待リンクを共有',1500);}catch{prompt('招待リンクをコピーしてください',url.href);}};
-const invite=new URLSearchParams(location.search).get('room');if(invite&&/^[A-Z2-9]{6}$/i.test(invite)){setMode('join');$('code').value=invite.toUpperCase();history.replaceState(null,'',location.pathname);}
-$('rulesBtn').onclick=()=>$('rules').showModal();$('closeRules').onclick=()=>$('rules').close();
-const icons={start:'🚩',goal:'🏁',pass:'💵',stop:'✦',job:'💼',gain:'＋',loss:'−',choice:'◇',treasure:'💎',family:'👶'};
-const tokenHTML=(p,i)=>`<span class="token" style="background:${esc(p.color)}" title="${esc(p.name)}">${i+1}</span>`;
-function render(){if(!state)return;if(!state.game){show('lobby');$('roomCode').textContent=state.code;$('shareRoom').hidden=state.mode==='local';$('lobbyHelp').textContent=state.mode==='local'?'参加者を確認して開始してください。':`ルーム番号を共有してください。参加者 ${state.players.length} / 6`;$('lobbyPlayers').innerHTML=state.players.map((p,i)=>`<div class="lobby-person">${tokenHTML(p,i)}<strong>${esc(p.name)}</strong></div>`).join('');$('startBtn').hidden=!state.host;$('startBtn').disabled=state.players.length<2;return;}if(!config)return;
- show('game');const g=state.game,p=g.players[g.turn],mine=state.mine.includes(p.id);$('roomTag').textContent='ROOM '+state.code;$('round').textContent=`ROUND ${g.round}`;$('turnLabel').textContent=g.finished?'FINISH':mine?'YOUR TURN':'WAITING';$('turnName').textContent=g.finished?'旅の終わり':p.name+' の番';
- const map=config.board.map((t,i)=>p.course==='business'&&config.business[i]?config.business[i]:p.route==='forest'&&config.forest[i]?config.forest[i]:t);
- displayMap=map;updateMobile(g,p,mine,map);
- BoardView.render(map,g,state.code,icons,mine);
- $('branchNote').textContent=`現在の表示：${p.course==='business'?'ビジネスコース':p.course==='expert'?'専門コース':'進路未選択'}／${p.route==='forest'?'森コース':p.route==='city'?'街コース':'結婚後の進路未選択'}。分岐区間のマスは現在のプレイヤーのコースに合わせて表示されます。`;
- if(g.lastRoll&&g.lastRoll.seq!==lastRoll){lastRoll=g.lastRoll.seq;rotation+=720+((360-(g.lastRoll.n-1)*36-rotation%360+360)%360);$('wheel').style.transform=`rotate(${rotation}deg)`;BoardView.spin(rotation,g.lastRoll.n);$('wheelNumber').textContent=g.lastRoll.n;$('rollDetail').textContent=`${g.lastRoll.name}：${g.lastRoll.n} が出た！`;}else if(!g.lastRoll){$('wheelNumber').textContent='–';BoardView.resetWheel();$('rollDetail').textContent='1〜10の数字が出ます';}
- let html='';const btn=(action,value,label,primary=true)=>`<button class="${primary?'primary':'ghost'}" data-act="${esc(action)}" data-value="${esc(value)}">${esc(label)}</button>`;
- if(g.finished){html='<div class="wait">結果発表！<br>下のランキングを確認してください。</div>';}else if(!mine){html=`<div class="wait">${esc(p.name)}さんの操作を待っています。${g.pending?'<br>'+esc(g.pending.title):''}</div>`;}else if(g.phase==='setup'){html='<div class="choice-description">進路と自動車保険を選択</div><div class="action-buttons">'+btn('setup','business','ビジネスコース')+btn('setup','business-auto','ビジネス ＋ 自動車保険',false)+btn('setup','expert','専門コース')+btn('setup','expert-auto','専門 ＋ 自動車保険',false)+'</div>';}else if(g.phase==='choice'){html=`<strong>${esc(g.pending.title)}</strong><p class="choice-description">${esc(g.pending.desc)}</p><div class="action-buttons">${g.pending.options.map(o=>btn('choose',o.id,o.label,o.id!=='skip')).join('')}</div>`;}else{html='<div class="action-buttons">'+btn('roll','',p.status==='playing'?'ルーレットを回す！':p.status==='goal'?'ゴール後ボーナスに挑戦':'開拓地の補助金')+(p.status==='playing'&&p.debt>0&&p.cash>=20000?btn('repay','','借金を $20,000 返す',false):'')+'</div>';}$('actions').innerHTML=html;BoardView.setRoll(mine&&!g.finished&&g.phase==='roll',()=>command('act',{action:'roll',value:''}));
- $('logs').innerHTML=g.logs.length?g.logs.map(l=>`<div class="log-item">${esc(l)}</div>`).join(''):'<div class="log-item">まだイベントはありません。</div>';
- $('players').innerHTML=g.players.map((o,i)=>{let j=config.jobs[o.job],house=o.house===null?'なし':config.houses[o.house].name;let tre=o.treasures.map(k=>config.treasures[k].name).join('、')||'なし';let ins=Object.entries(o.insurance).filter(([,v])=>v).map(([k])=>({auto:'車',life:'生命',fire:'火災'}[k])).join('・')||'なし';let status=o.status==='goal'?`${o.arrival}着`:o.status==='frontier'?'開拓地':i===g.turn?'操作中':'';return `<article class="player-card ${i===g.turn&&!g.finished?'active':''}" style="--player:${esc(o.color)}"><div class="player-head">${tokenHTML(o,i)}<span>${esc(o.name)}${state.mine.includes(o.id)?' (自分)':''}</span>${status?`<span class="tag">${status}</span>`:''}</div><div class="asset">${money(o.cash)}</div><div class="player-stats"><div>総資産<b>${money(o.net)}</b></div><div>借金<b>${money(o.debt*20000)}</b></div><div>職業<b>${esc(j?(o.rank?j[2]:j[0]):'未就職')}</b></div><div>給料<b>${j?money(o.rank?j[3]:j[1]):'出目×$1,000'}</b></div><div>家族<b>${o.spouse?'配偶者あり':'独身'}・子 ${o.children}人</b></div><div>株<b>${o.stocks}枚</b></div><div>家<b>${esc(house)}</b></div><div>保険<b>${esc(ins)}</b></div><div style="grid-column:1/-1">お宝<b>${esc(tre)}</b></div></div></article>`;}).join('');
- $('results').hidden=!g.finished;if(g.finished){let sorted=[...g.players].sort((a,b)=>b.net-a.net);$('results').innerHTML='<div class="eyebrow">FINAL RESULTS</div><h2>総資産ランキング</h2>'+sorted.map((o,i)=>`<div class="result-row"><span>${i===0?'🏆 ':''}${sorted.findIndex(p=>p.net===o.net)+1}位　${esc(o.name)}</span><strong>${money(o.net)}</strong></div>`).join('')+'<p class="muted">家・お宝・株・借金を含む最終評価です。</p>';}}
-$('actions').addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b)command('act',{action:b.dataset.act,value:b.dataset.value});});
-async function poll(){if(!session||polling||busy)return;polling=true;const s=session;try{const v=await api('state',s);if(session===s){apply(v);$('connection').textContent='● 接続中';}}catch(e){$('connection').textContent='● 接続を確認中';if(session===s&&/ルームが見つかりません|参加権限/.test(e.message)){saveSession(null);state=null;show('home');$('homeError').textContent=e.message;}}finally{polling=false;}}
-(async()=>{try{const r=await fetch('/api/config');if(!r.ok)throw Error('設定を取得できません');config=await r.json();if(state)render();await poll();}catch(e){$('homeError').textContent=e.message;}setInterval(poll,1100);})();
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});window.addEventListener('online',poll);window.addEventListener('pageshow',poll);
+const art=m=>'/art/'+Math.max(0,Math.min(7,Number(m?.art)||0))+'.webp';
+const navItems=[['home','ホーム'],['summon','ガチャ'],['box','BOX'],['party','編成'],['lobby','対戦']];
+const me=()=>state?.user;
+const userParty=()=>me()?.party.map(id=>me().box.find(m=>m.id===id)).filter(Boolean)||[];
+const num=n=>Number(n)||0;
+function toast(msg,error=false){const now=++lastToast;toastEl.textContent=msg;toastEl.className='show'+(error?' error':'');setTimeout(()=>{if(lastToast===now)toastEl.className='';},3400);}
+async function api(path,data,retrying=false){
+  const opt={headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},cache:'no-store'};
+  if(data!==undefined){opt.method='POST';opt.body=JSON.stringify(data);}
+  const res=await fetch('/api/'+path,opt);
+  let result;try{result=await res.json();}catch{throw Error('サーバーに接続できませんでした。');}
+  if(!res.ok&&res.status===401&&!retrying&&token&&!['guest','restore','state'].includes(path)){
+ const backup=localStorage.getItem('mf-backup-'+token);
+ if(backup){const restored=await api('restore',{backup},true);updateState(restored);
+ if(path==='battle'||path==='action'||path==='forfeit'){battle=null;page='lobby';render();throw Error('サーバー再起動のため対戦は終了しました。再度対戦できます');}
+ return api(path,data,true);}
+ }
+ if(!res.ok){const err=Error(result.error||'処理に失敗しました');err.status=res.status;throw err;}
+  return result;
+}
+function saveBackup(r){if(r?.backup&&token){try{localStorage.setItem('mf-backup-'+token,r.backup);}catch{toast('復元用データを保存できませんでした',true);}}}
+function updateState(s){state=s;saveBackup(s);renderHeader();}
+function renderHeader(){
+  if(!me()){nav.innerHTML='';account.innerHTML='';return;}
+  nav.innerHTML=navItems.map(([id,title])=>'<button class="navbtn '+((page===id||(page==='battle'||page==='waiting')&&id==='lobby')?'active':'')+'" data-nav="'+id+'">'+title+'</button>').join('');
+  account.innerHTML='<span class="ticket-count">🎟 '+num(me().tickets)+'</span><button class="account-name" title="プレイヤー設定" data-action="settings">'+esc(me().name)+' ▾</button>';
+}
+function title(h,p='',right=''){return '<div class="page-title"><div><h1>'+h+'</h1>'+(p?'<p>'+p+'</p>':'')+'</div>'+right+'</div>';}
+function htmButton(text,action,cls='',extra=''){return '<button class="btn '+cls+'" data-action="'+action+'" '+extra+'>'+text+'</button>';}
+function empty(text,desc='',button=''){return '<div class="panel empty-box"><h2>'+text+'</h2><p class="muted">'+desc+'</p>'+button+'</div>';}
+function card(m,actions='',extra=''){
+  const inParty=me()?.party.includes(m.id),els=m.elements?.length?m.elements:['無属性'];
+  return '<article class="monster '+(inParty?'selected':'')+'"><img class="portrait" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="monster-top">'+els.map(e=>'<span class="badge el">'+esc(e)+'</span>').join('')+(inParty?'<span class="badge party">編成中</span>':'')+extra+'</div><div class="monster-body"><div class="monster-name">'+esc(m.name)+'</div><div class="numstats"><div><small>HP</small>'+num(m.hp)+'</div><div><small>ATK</small>'+num(m.atk)+'</div><div><small>SPD</small>'+num(m.spd)+'</div></div>'+ (actions?'<div class="monster-actions">'+actions+'</div>':'')+'</div></article>';
+}
+const detailBtn=m=>htmButton('詳細','detail','small','data-id="'+esc(m.id)+'"');
+function partyMini(){let arr=userParty();return '<div class="party-strip">'+Array.from({length:5},(_,i)=>arr[i]?'<img class="party-mini" src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'" title="'+esc(arr[i].name)+'">':'<div class="party-mini empty">+</div>').join('')+'</div>';}
+function renderHome(){
+  const u=me();return '<section class="hero dark-panel"><div class="hero-copy"><h1>MONSTER<br><span>FORGE!</span></h1><p>未知のモンスターを召喚し、5体のパーティーで戦え。新たな個体、新たな技、毎回異なる戦略が待っている。</p><div class="hero-actions">'+htmButton(u.initial?'無料10連ガチャ':'ガチャを引く','to-summon','primary large')+htmButton('対戦する','to-lobby','mint large')+'</div></div><div class="hero-art"><img class="showcase" src="/art/1.webp" alt="氷狼"><img class="showcase" src="/art/0.webp" alt="炎竜"><img class="showcase" src="/art/4.webp" alt="影霊"></div></section><div class="home-bottom"><section class="panel"><div class="spread"><h2>バトルメニュー</h2><span class="muted">勝利条件：相手の全滅</span></div><div class="mode-grid"><button class="mode-tile" data-action="to-lobby"><em>⚔</em><strong>オンライン対戦</strong><small>全国の召喚士とバトル</small></button><button class="mode-tile" data-action="start-boss"><em>♜</em><strong>ランダムボス戦</strong><small>勝利でチケット3枚</small></button><button class="mode-tile" data-action="start-cpu"><em>✦</em><strong>CPU対戦</strong><small>パーティーを試す</small></button></div></section><section class="panel"><div class="spread"><h2>パーティー</h2>'+htmButton('編成','to-party','small')+'</div>'+partyMini()+'<div class="stats-list"><div class="stat"><small>所持数</small><strong>'+u.box.length+' / 50</strong></div><div class="stat"><small>ボス討伐</small><strong>'+u.stats.bossWins+'</strong></div></div></section></div>';
+}
+function renderSummon(){
+ const u=me();return title('モンスター召喚','召喚チケットで、新しい個体を入手できます。')+'<div class="summon-layout"><section class="summon-art"><img src="/art/6.webp" alt="機械獣"><img src="/art/2.webp" alt="雷鳥"><img src="/art/7.webp" alt="海蛇"><b>SUMMON GATE</b></section><section class="panel summon-controls"><h2>'+(u.initial?'最初の召喚':'召喚ゲート')+'</h2>'+ (u.initial?'<div class="notice">初回は10体を無料で召喚できます。最初の5体は自動的にパーティーへ編成されます。</div>':'')+'<div class="counter"><span>🎟 所持チケット</span><strong class="big-number">'+u.tickets+'</strong><span>枚</span></div>'+htmButton(u.initial?'初回無料 10連召喚':'10連召喚 · 10枚','summon','primary large','data-count="10" '+(u.tickets<10||busy?'disabled':''))+htmButton('1回召喚 · 1枚','summon','mint large','data-count="1" '+(u.tickets<1||u.initial||busy?'disabled':''))+'<div class="muted">BOX '+u.box.length+'/50　｜　同名でも特性・技が異なる場合があります。</div><p class="source-note">生成方式：'+(state.aiEnabled?'生成AI（通信失敗・上限時はローカル生成）':'ローカルランダム生成（AI未設定）')+'</p>'+ (u.tickets<1?htmButton('ボス戦でチケットを獲得','start-boss','blue'):'')+'</section></div>';
+}
+function filtered(){
+ let mons=[...me().box];if(filter)mons=mons.filter(m=>[m.name,m.species,...m.elements,...m.words,m.passive.name].join(' ').includes(filter));if(sort==='atk')mons.sort((a,b)=>b.atk-a.atk);else if(sort==='hp')mons.sort((a,b)=>b.hp-a.hp);else if(sort==='spd')mons.sort((a,b)=>b.spd-a.spd);else mons.reverse();return mons;
+}
+function toolbar(){return '<div class="toolbar"><input id="filter" type="search" placeholder="名前・属性・単語で検索" value="'+esc(filter)+'"><select id="sort" aria-label="並び順">'+[['new','新しい順'],['hp','HP順'],['atk','ATK順'],['spd','SPD順']].map(([v,t])=>'<option value="'+v+'" '+(sort===v?'selected':'')+'>'+t+'</option>').join('')+'</select></div>';}
+function gridCards(isParty){
+ const u=me();return filtered().map(m=>{const inc=u.party.includes(m.id);let btn=isParty?htmButton(inc?'外す':'編成する','toggle-party',inc?'danger small':'mint small','data-id="'+esc(m.id)+'" '+(!inc&&u.party.length>=5?'disabled':'')):htmButton('削除','confirm-delete','danger small','data-id="'+esc(m.id)+'"');return card(m,detailBtn(m)+btn);}).join('')||'<p class="muted">該当するモンスターがいません。</p>';
+}
+function renderBox(){return title('モンスターBOX','取得したモンスターの確認・管理', '<div class="ticket-count">所持 '+me().box.length+' / 50</div>')+(me().box.length?toolbar()+'<div id="monster-grid" class="grid-mon">'+gridCards(false)+'</div>':empty('まだモンスターがいません','まずは無料10連ガチャを引きましょう。',htmButton('ガチャへ','to-summon','primary')));}
+function renderParty(){
+ const arr=userParty(),u=me();
+ const syn=arr.filter(m=>['ally_element','ally_species','same_name'].includes(m.passive.type)).map(m=>{let count=arr.filter(x=>x.id!==m.id&&(m.passive.type==='ally_element'?x.elements.includes(m.passive.value):m.passive.type==='ally_species'?x.species===m.passive.value:x.name===m.name)).length;return esc(m.name)+'：'+esc(m.passive.name)+'　'+count+'体対象（ATK +'+count*m.passive.power+'）';});
+ return title('パーティー編成','最大5体。編成内容は自動保存されます。','<span class="ticket-count">編成 '+arr.length+' / 5</span>')+'<section class="panel"><div class="party-slots">'+Array.from({length:5},(_,i)=>arr[i]?'<div class="slot-filled"><img src="'+art(arr[i])+'" alt="'+esc(arr[i].name)+'"><strong>'+esc(arr[i].name)+'</strong><small>HP '+arr[i].hp+' / ATK '+arr[i].atk+' / SPD '+arr[i].spd+'</small>'+htmButton('編成から外す','toggle-party','danger small','data-id="'+esc(arr[i].id)+'"')+'</div>':'<div class="slot">空きスロット</div>').join('')+'</div><div class="synergies"><strong>編成シナジー</strong><br>'+(syn.length?syn.join('<br>'):'編成中の組み合わせによるATK加算はありません。')+'</div></section><section class="section"><h2>所持モンスター</h2>'+(u.box.length?toolbar()+'<div id="monster-grid" class="grid-mon">'+gridCards(true)+'</div>':empty('まだモンスターがいません','召喚してパーティーを作成してください。',htmButton('ガチャへ','to-summon','primary')))+'</section>';
+}
+function renderLobby(){
+ return title('バトル','SPDが高いモンスターから行動。相手の全滅で勝利。')+'<div class="battle-lobby"><section class="panel battle-mode"><img class="mode-image" src="/art/0.webp" alt="炎竜"><h2>オンライン対戦</h2><p>ランダムマッチング、または合言葉ルームでフレンドと対戦。</p>'+htmButton('ランダムマッチ','queue','primary large')+htmButton('ルームを作成','room','mint')+'<div class="row"><input id="room-code" maxlength="6" placeholder="ルームコード" class="text-input" style="width:100%;min-width:0">'+htmButton('参加','join','small')+'</div></section><section class="panel battle-mode"><img class="mode-image" src="/art/6.webp" alt="機械獣"><h2>ランダムボス戦</h2><p>ランダム生成されたボスを討伐。勝利のたびに召喚チケットを3枚獲得。</p>'+htmButton('ボス戦を開始','start-boss','primary large')+'</section><section class="panel battle-mode"><img class="mode-image" src="/art/3.webp" alt="岩巨人"><h2>CPU対戦</h2><p>ランダム生成されたCPUパーティーと対戦。勝利報酬はありません。</p>'+htmButton('CPU対戦を開始','start-cpu','blue large')+'</section></div><section class="panel section"><div class="spread"><h2>現在のパーティー（'+userParty().length+'/5）</h2>'+htmButton('編成を変更','to-party','small')+'</div>'+partyMini()+'</section>';
+}
+function renderWaiting(){
+ return '<section class="panel waiting"><div class="spinner"></div><h1>'+(state.room?'フレンドの参加待ち':'対戦相手を検索中')+'</h1>'+(state.room?'<p>相手にこのルームコードを伝えてください。</p><strong class="big-number">'+esc(state.room)+'</strong>'+htmButton('コードをコピー','copy-room','mint'):'<p>他のプレイヤーがマッチングするまでお待ちください。</p>')+htmButton('キャンセル','cancel','danger')+'</section>';
+}
+function getMons(){return battle?.sides.flatMap(s=>s.mons)||[];}
+function combatCard(m,valid){
+ if(!m)return '<div class="combat-card empty">—</div>';
+ const hp=Math.round(m.hp/m.maxHp*100),isActive=battle.actor===m.uid;
+ return '<button class="combat-card '+(m.hp<=0?'dead ':'')+(isActive?'active ':'')+(valid.includes(m.uid)?'targetable ':'')+(selectedTarget===m.uid?'targeted':'')+'" data-action="combat-target" data-id="'+esc(m.uid)+'" title="'+esc(m.name+' / '+m.passive.description)+'"><img src="'+art(m)+'" alt="'+esc(m.species)+'"><strong>'+esc(m.name)+'</strong><div class="combat-hp"><span>HP</span><span>'+m.hp+'/'+m.maxHp+'</span></div><div class="hpbar"><i class="'+(hp<30?'low':'')+'" style="width:'+Math.max(0,hp)+'%"></i></div><div class="combat-mini"><span>ATK '+m.atk+'</span><span>SPD '+m.spd+'</span></div><div class="statusline">'+[m.shield?'盾 '+m.shield:'',m.poisonTurns?'毒 '+m.poison:'',m.stun?'行動不能':'',m.elements.join('・')].filter(Boolean).map(esc).join(' / ')+'</div></button>';
+}
+function renderBattle(){
+ if(!battle)return '<div class="loading-page"><div class="spinner"></div><h2>対戦に接続中…</h2></div>';
+ const b=battle,actor=getMons().find(m=>m.uid===b.actor),s=b.skills.find(x=>x.index===selectedSkill),valid=s?.targets||[];
+ const self=b.sides[b.self],opp=b.sides[1-b.self];const single=s&&['enemy','ally'].includes(s.target);
+ const sides=[opp,self].map((team,i)=>'<div class="side-label '+(i?'self':'')+'"><b>'+(i?'YOU':'ENEMY')+'　'+esc(team.name)+'</b><span>生存 '+team.mons.filter(m=>m.hp>0).length+'/'+team.mons.length+'</span></div><div class="combat-row">'+Array.from({length:5},(_,j)=>combatCard(team.mons[j],valid)).join('')+'</div>');
+ const result=b.status==='finished'?'<div class="result-banner '+(b.winner!==b.self?'lose':'')+'"><h2>'+(b.winner===null?'DRAW':b.winner===b.self?'VICTORY!':'DEFEAT')+'</h2><p>'+(b.reward?'ボス討伐報酬：チケット +3枚':b.winner===b.self?'対戦に勝利しました':b.winner===null?'引き分けになりました':'次のバトルへ挑戦しよう')+'</p>'+htmButton('対戦メニューへ','leave','primary')+'</div>':'';
+ const actions=b.status==='finished'?result:b.isTurn?'<section class="action-panel"><div class="spread"><strong>技を選択</strong><small>対象をクリックして行動決定</small></div><div class="skills">'+b.skills.map(x=>'<button class="skill-button '+(x.index===selectedSkill?'selected':'')+'" data-action="choose-skill" data-index="'+x.index+'" '+(x.remaining||!x.targets.length?'disabled':'')+'><strong>'+esc(x.name)+'</strong><small>'+esc(x.description)+'</small><small>'+(x.remaining?'再使用まで '+x.remaining+' 行動':'CT '+x.cooldown)+'</small></button>').join('')+'</div><div class="spread"><small>'+(single?'対象：'+esc(getMons().find(x=>x.uid===selectedTarget)?.name||'未選択'):'対象：'+(s?.target==='self'?'自身':s?.target==='allies'?'味方全体':'敵全体'))+'</small>'+htmButton('行動決定','attack','primary',' '+(!s||!s.targets.length||(single&&!valid.includes(selectedTarget))||busy?'disabled':''))+'</div></section>':'<section class="action-panel"><strong>相手の行動を待っています…</strong><small>行動順に従ってバトルが進行します。</small></section>';
+ const order=b.order.map((id,i)=>{const m=getMons().find(x=>x.uid===id);if(!m)return '';return '<div class="order-item '+(m.side===b.self?'me':'enemy')+' '+(id===b.actor?'active':i<b.index-1?'done':'')+'"><small>'+ (i+1)+'</small><img src="'+art(m)+'" alt=""><span>'+esc(m.name)+'</span><b>'+m.spd+'</b></div>';}).join('');
+ return '<div class="battle-ui"><div class="battle-main"><div class="battle-head"><h1>'+({boss:'BOSS BATTLE',pvp:'ONLINE BATTLE',cpu:'CPU BATTLE'}[b.mode])+'</h1><span class="round">ROUND '+b.round+'</span>'+ (b.status==='active'?htmButton('降参','confirm-forfeit','small danger'):'')+'</div><section class="arena-field">'+sides[0]+'<div class="center-turn"><div><strong>'+esc(actor?.name||'対戦終了')+'</strong>　<small>'+(b.status==='finished'?'結果確定':b.isTurn?'あなたの行動':'相手の行動')+'</small></div><strong id="countdown">'+(b.status==='active'?Math.max(0,Math.ceil((b.deadline-Date.now())/1000))+'s':'')+'</strong></div>'+sides[1]+'</section>'+actions+'</div><aside class="battle-side"><section class="panel" style="padding:13px"><div class="spread"><h3>行動順</h3><small>SPD</small></div><div class="order-list">'+order+'</div></section><section class="panel" style="padding:13px"><h3>バトルログ</h3><div class="logbox" id="logbox">'+b.logs.map(x=>'<div>'+esc(x)+'</div>').join('')+'</div></section></aside></div>';
+}
+function renderLogin(error=''){
+ page='login';renderHeader();app.innerHTML='<section class="panel login"><img src="/art/0.webp" alt="炎竜"><h1>MONSTER FORGE!</h1><p>プレイヤー名を入力して冒険を始めましょう。</p>'+(error?'<div class="notice">'+esc(error)+'</div>':'')+'<label>プレイヤー名<input class="text-input" id="new-name" maxlength="20" placeholder="召喚士" value="召喚士"></label>'+htmButton('ゲームを始める','create-guest','primary large')+'<p class="muted">セーブデータはサーバーに、接続キーはこのブラウザに保存されます。</p></section>';
+}
+function render(){
+ if(!me())return renderLogin();
+ renderHeader();
+ const screens={home:renderHome,summon:renderSummon,box:renderBox,party:renderParty,lobby:renderLobby,waiting:renderWaiting,battle:renderBattle};
+ app.innerHTML=(screens[page]||renderHome)();
+ if(page==='battle'){const log=document.querySelector('#logbox');if(log)log.scrollTop=log.scrollHeight;}
+}
+function navigate(p){
+ if(page==='battle'&&battle?.status==='active'&&p!=='battle'){toast('対戦中は降参してから移動してください',true);return;}
+ if(page==='waiting'&&p!=='waiting'){toast('マッチングをキャンセルしてから移動してください',true);return;}
+ if(me()?.pending.length){showOverflow();return;}
+ if(!state)return;
+ if(page==='battle'&&battle?.status==='finished'&&p!=='battle'){void run(async()=>{updateState(await api('leave',{}));battle=null;page=p;filter='';sort='new';render();});return;}
+ page=p;filter='';sort='new';render();window.scrollTo({top:0});
+}
+function showModal(title,content,wide=false,closeable=true){
+ modalRoot.innerHTML='<div class="modal-shade"><section class="modal '+(wide?'wide':'')+'" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><div class="modal-head"><h2>'+title+'</h2>'+(closeable?'<button class="close" data-action="close-modal" aria-label="閉じる">×</button>':'')+'</div>'+content+'</section></div>';
+}
+function closeModal(){if(modal==='overflow'||modal==='loading')return;modalRoot.innerHTML='';modal=null;if(me()?.pending.length)showOverflow();}
+function findMonster(id){return me()?.box.find(m=>m.id===id)||me()?.pending.find(m=>m.id===id)||getMons().find(m=>m.uid===id)||lastGenerated.find(m=>m.id===id);}
+let lastGenerated=[];
+function showDetail(m){
+ modal='detail';showModal(esc(m.name),'<div class="detail"><div><img class="detail-art" src="'+art(m)+'" alt="'+esc(m.species)+'"><div class="numstats"><div><small>HP</small>'+num(m.maxHp||m.hp)+'</div><div><small>ATK</small>'+m.atk+'</div><div><small>SPD</small>'+m.spd+'</div></div></div><div class="stack"><div class="row"><span class="badge">'+esc(m.species)+'</span><span class="badge ai">'+(m.source==='ai'?'AI生成':'ランダム生成')+'</span></div><p>'+esc(m.lore)+'</p><p><strong>生成単語：</strong>'+esc(m.words.join(' × ')||'なし')+'</p><p><strong>属性：</strong>'+esc(m.elements.join('・')||'なし')+'　<strong>弱点：</strong>'+esc(m.weaknesses.join('・')||'なし')+'</p><div><h3>特性：'+esc(m.passive.name)+'</h3><p>'+esc(m.passive.description)+'</p></div><div><h3>技一覧</h3><div class="skill-row"><strong>通常攻撃</strong><small>敵1体にATKの100%のダメージ</small></div>'+m.skills.map(s=>'<div class="skill-row"><strong>'+esc(s.name)+'</strong><small>'+esc(s.description)+' ／ CT '+s.cooldown+'</small></div>').join('')+'</div></div></div>');
+}
+function showOverflow(){
+ const u=me(),m=u?.pending[0];if(!m)return;
+ modal='overflow';showModal('モンスターBOXがいっぱいです','<div class="overflow-head">'+card(m,htmButton('新規を削除','discard','danger small','data-id="'+esc(m.id)+'"'),'<span class="badge new">新規</span>')+'<div class="stack"><h3 class="danger-note">50 / 50　上限到達</h3><p>新しく入手した個体か、BOX内の1体を削除してください。</p><p class="muted">未処理：'+u.pending.length+'体。編成中の個体を削除した場合はパーティーからも外れます。</p></div></div><div class="result-grid">'+u.box.map(x=>card(x,htmButton('削除して入替','discard','danger small','data-id="'+esc(x.id)+'"'))).join('')+'</div>',true,false);
+}
+function showResults(mons){lastGenerated=mons;modal='results';showModal('召喚結果 · '+mons.length+'体','<div class="result-grid">'+mons.map(m=>card(m,detailBtn(m),'<span class="badge new">NEW</span>')).join('')+'</div><div class="spread" style="margin-top:20px"><span class="muted">'+mons.filter(m=>m.source==='ai').length+'体 AI生成 / '+mons.filter(m=>m.source!=='ai').length+'体 ランダム生成</span>'+htmButton('閉じる','close-modal','primary')+'</div>',true);}
+function showLoading(text){modal='loading';showModal(text,'<div class="loading-page" style="min-height:160px"><div class="spinner"></div><p>しばらくお待ちください…</p></div>',false,false);}
+function clearLoading(){if(modal==='loading'){modal=null;modalRoot.innerHTML='';}}
+function acceptBattle(r){if(battle?.id===r.battle.id&&r.battle.version<lastVersion)return;battle=r.battle;saveBackup(r);if(r.user)state.user=r.user;const v=battle.version;if(v!==lastVersion){const old=battle.skills.find(x=>x.index===selectedSkill);if(!old||old.remaining||!old.targets.length)selectedSkill=0;const s=battle.skills.find(x=>x.index===selectedSkill);selectedTarget=s?.targets.includes(selectedTarget)?selectedTarget:null;if(s&&s.targets.length===1)selectedTarget=s.targets[0];lastVersion=v;render();}else renderHeader();}
+async function loadBattle(){page='battle';lastVersion=-1;selectedSkill=0;selectedTarget=null;render();const r=await api('battle');acceptBattle(r);}
+async function run(task){
+ if(busy)return;busy=true;
+ try{await task();}catch(e){clearLoading();toast(e.message,true);}finally{busy=false;if(me())render();}
+}
+async function start(mode){if(!userParty().length){toast('1体以上のパーティーを編成してください',true);navigate(me().box.length?'party':'summon');return;}await run(async()=>{showLoading(mode==='boss'?'ボスを生成中':'対戦相手を生成中');updateState(await api('start',{mode}));clearLoading();await loadBattle();});}
+app.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.value;const g=document.querySelector('#monster-grid');if(g)g.innerHTML=gridCards(page==='party');}});
+app.addEventListener('change',e=>{if(e.target.id==='sort'){sort=e.target.value;document.querySelector('#monster-grid').innerHTML=gridCards(page==='party');}});
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-nav],[data-action]');if(!el||el.disabled)return;e.preventDefault();
+ if(el.dataset.nav){navigate(el.dataset.nav);return;}
+ const a=el.dataset.action,id=el.dataset.id;
+ if(a.startsWith('to-')){navigate(a.slice(3));return;}
+ if(a==='close-modal'){closeModal();return;}
+ if(a==='settings'){modal='settings';showModal('プレイヤー設定','<div class="form"><label>プレイヤー名<input id="rename" class="text-input" maxlength="20" value="'+esc(me().name)+'"></label>'+htmButton('名前を保存','rename','primary')+'<div class="notice">セーブはサーバー側に保存されます。Renderの永続ディスクを利用していない場合、サーバー再起動で消失することがあります。SAVE_SECRETを設定すると同じブラウザからの復元に対応します。</div></div>');return;}
+ if(a==='create-guest')return run(async()=>{const r=await api('guest',{name:document.querySelector('#new-name').value});token=r.token;localStorage.setItem('mf-token',token);updateState(r);navigate('summon');});
+ if(a==='rename')return run(async()=>{updateState(await api('name',{name:document.querySelector('#rename').value}));closeModal();render();toast('名前を変更しました');});
+ if(a==='summon')return run(async()=>{showLoading('モンスター召喚中');const r=await api('summon',{count:Number(el.dataset.count)});updateState(r);clearLoading();render();showResults(r.generated);});
+ if(a==='detail'){const m=findMonster(id);if(m)showDetail(m);return;}
+ if(a==='confirm-delete'){const m=findMonster(id);if(!m)return;modal='delete';showModal('モンスター削除','<div class="stack"><p><strong>'+esc(m.name)+'</strong>を削除しますか？ この操作は取り消せません。</p><div class="row">'+htmButton('キャンセル','close-modal')+htmButton('削除する','delete','danger','data-id="'+esc(id)+'"')+'</div></div>');return;}
+ if(a==='delete')return run(async()=>{updateState(await api('delete',{id}));closeModal();render();toast('モンスターを削除しました');});
+ if(a==='discard')return run(async()=>{const m=findMonster(id);if(!confirm((m?.name||'モンスター')+'を削除しますか？ この操作は取り消せません。'))return;updateState(await api('discard',{id}));modal=null;modalRoot.innerHTML='';render();if(me().pending.length)showOverflow();else toast('BOX整理が完了しました');});
+ if(a==='toggle-party')return run(async()=>{let ids=[...me().party];if(ids.includes(id))ids=ids.filter(x=>x!==id);else ids.push(id);updateState(await api('party',{ids}));render();});
+ if(a==='start-boss'||a==='start-cpu')return start(a==='start-boss'?'boss':'cpu');
+ if(['queue','room','join','cancel'].includes(a))return run(async()=>{
+   const data=a==='join'?{code:document.querySelector('#room-code').value}:{};
+   updateState(await api(a,data));if(state.battleStatus==='active')await loadBattle();else{page=state.queue||state.room?'waiting':'lobby';render();}});
+ if(a==='copy-room'){if(!navigator.clipboard){toast('コード：'+state.room);return;}navigator.clipboard.writeText(state.room).then(()=>toast('コードをコピーしました')).catch(()=>toast('コード：'+state.room));return;}
+ if(a==='choose-skill'){selectedSkill=Number(el.dataset.index);const s=battle.skills.find(x=>x.index===selectedSkill);selectedTarget=s.targets.length===1?s.targets[0]:null;render();return;}
+ if(a==='combat-target'){const s=battle.skills.find(x=>x.index===selectedSkill);if(battle.isTurn&&s?.targets.includes(id)){selectedTarget=id;render();}else{const m=findMonster(id);if(m)showDetail(m);}return;}
+ if(a==='attack')return run(async()=>{const r=await api('action',{battleId:battle.id,version:battle.version,skill:selectedSkill,target:selectedTarget});acceptBattle(r);});
+ if(a==='confirm-forfeit'){modal='forfeit';showModal('降参しますか？','<p>対戦を終了し、敗北となります。</p><div class="row" style="margin-top:15px">'+htmButton('戻る','close-modal')+htmButton('降参する','forfeit','danger')+'</div>');return;}
+ if(a==='forfeit')return run(async()=>{await api('forfeit',{});closeModal();acceptBattle(await api('battle'));});
+ if(a==='leave')return run(async()=>{updateState(await api('leave',{}));battle=null;page='lobby';render();});
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modal)closeModal();});
+async function poll(){
+ if(!token||!state||busy||polling)return;polling=true;
+ try{
+   if(page==='battle'){acceptBattle(await api('battle'));}
+   else if(page==='waiting'){updateState(await api('state'));if(state.battleStatus==='active')await loadBattle();else if(!state.queue&&!state.room){page='lobby';render();toast('待機時間が終了しました');}}
+ }catch(e){if(Date.now()-lastErrorAt>8000){lastErrorAt=Date.now();toast(e.message,true);}}
+ finally{polling=false;}
+}
+setInterval(poll,850);
+setInterval(()=>{const t=document.querySelector('#countdown');if(t&&battle?.status==='active')t.textContent=Math.max(0,Math.ceil((battle.deadline-Date.now())/1000))+'s';},250);
+(async()=>{
+ if(!token){renderLogin();return;}
+ try{let loaded;try{loaded=await api('state');}catch(err){const backup=localStorage.getItem('mf-backup-'+token);if(err.status!==401||!backup)throw err;loaded=await api('restore',{backup});toast('ブラウザの保存データから復元しました');}
+ updateState(loaded);if(state.battleStatus==='active'||state.battleStatus==='finished')await loadBattle();else{page=state.queue||state.room?'waiting':me().initial?'summon':'home';render();if(me().pending.length)showOverflow();}}
+ catch(e){if(e.status===401){renderLogin(e.message);return;}app.innerHTML=empty('接続できませんでした',esc(e.message),'<button class="btn primary" data-action="reload">再読み込み</button>');}
+})();
+document.addEventListener('click',e=>{if(e.target.closest('[data-action="reload"]'))location.reload();});

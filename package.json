@@ -1,1 +1,14 @@
-{"name":"life-journey","version":"1.0.0","private":true,"description":"Original online life board game","scripts":{"start":"node server.js","test":"node --test"},"engines":{"node":">=22"}}
+{
+  "name": "monster-forge-arena",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI monster summoning and turn-based arena",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test"
+  }
+}

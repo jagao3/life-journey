@@ -1,101 +1,162 @@
-# LIFE JOURNEY — 人生すごろく
+# MONSTER FORGE!（モンスターフォージ）
 
-2〜6人で遊べる、オリジナルのブラウザボードゲーム。PC・スマートフォン間のクロスプレイに対応。オンライン対戦（ルーム番号で参加）と同じ端末で遊ぶモードを用意しています。Node.jsの標準ライブラリだけで動き、外部DBやAPIキーは不要です。
+PCブラウザ向けのオリジナルモンスター召喚・ターン制バトルゲーム。
+Node.js の標準ライブラリだけで動作し、追加の npm パッケージは不要です。
 
-## ローカル起動
+## 1. GitHub にアップロード
 
-Node.js 22 以上を使用してください。
+1. ZIPを解凍する。
+2. GitHub で新規リポジトリを作る（Private 推奨。Public でも動作可能）。
+3. リポジトリ内の「Add file」→「Upload files」を開く。
+4. 解凍したフォルダの**中身**を全てアップロードする。フォルダ構造をそのまま維持すること。
+   - リポジトリ直下に package.json、server.js、render.yaml を置く。
+   - public、lib、test の各フォルダもアップロードする。
+   - ドットから始まる .gitignore と .env.example も含める。
+   - .env、data、APIキー、実際のセーブデータはアップロードしない。
+5. 「Commit changes」を押す。
 
-```sh
+## 2. Render に公開
+
+### 方法 A：Blueprint（おすすめ）
+1. https://dashboard.render.com/ を開く。
+2. New → Blueprint を選択して GitHub のリポジトリを接続する。
+3. render.yaml を読み込み、Free プランのWeb Serviceを作成する。
+4. デプロイ完了後、表示された onrender.com の URL を開く。
+5. 生成AIを使う場合、対象サービスの Environment で OPENAI_API_KEY を追加する。
+
+Blueprint は復元用の SAVE_SECRET を自動生成する設定になっています。
+
+### 方法 B：Web Service の手動登録
+
+| 項目 | 設定 |
+| --- | --- |
+| Name | monster-forge-arena（任意） |
+| Language / Runtime | Node |
+| Branch | main（使用しているブランチ） |
+| Root Directory | 空欄（リポジトリ直下） |
+| Build Command | npm ci |
+| Start Command | npm start |
+| Instance Type | Free（テスト用） |
+| Health Check Path | /health |
+
+Environment（環境変数）：
+
+| Key | Value |
+| --- | --- |
+| NODE_VERSION | 24.24.0 |
+| SAVE_SECRET | 32文字以上のランダムな秘密文字列 |
+| OPENAI_API_KEY | OpenAI API キー（生成AIを使う場合だけ） |
+| OPENAI_MODEL | gpt-4.1-mini |
+| AI_DAILY_LIMIT | 100（1インスタンス当たりUTC日次のAPI呼び出し上限） |
+| DATA_DIR | data（永続ディスクを使用する場合はマウント先に変更） |
+
+SAVE_SECRET はローカルで以下のコマンドを実行して作ることができます。
+生成された値はRenderのEnvironmentに入力し、公開したり変更したりしないでください。
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+PORT はRenderが自動設定するため基本的に手動設定不要です。
+サーバーは 0.0.0.0 と process.env.PORT で起動します。
+
+## 3. AI生成について
+
+- APIキーが未設定の場合でも、プログラムによるランダム生成で全機能のテストが可能。
+- OpenAI API のキーは https://platform.openai.com/api-keys で作成する。API利用には別途料金が発生する場合があり、ChatGPTの契約とは別管理。
+- RenderのEnvironmentに設定し、ブラウザ側やGitHubには絶対に書かない。
+- AIはモンスター名、生成単語、種族、属性、弱点、SPD、技、特性、説明を生成する。
+- AIが作った同名モンスターの HP と ATK は、正規化した名前から決定するため全ユーザー共通で固定。SPDとその他の能力は個体ごとに異なってよい。
+- 技と特性は定義済みの効果タイプの組み合わせで実際に動作する。AIが生成した任意のプログラムを実行することはしない。生成された数値は処理可能な範囲に制限される。
+- ステータスや技の強弱について厳密なゲームバランス調整は行っていない。
+- API失敗、応答内容の異常、日次上限到達時にはローカル生成に切り替わる。カードの詳細画面・召喚結果で生成方式を確認可能。
+- 10連は1リクエスト。ボス/CPU生成にもAPIを使用する。
+- 画像は同梱した8種族のオリジナルAI生成イラストを使用し、個体ごとの画像生成APIは利用しない。
+- AI_DAILY_LIMIT=0 にするとリモートAIを呼ばない。制限は保存データに依存するため、完全な費用管理にはAPI側の利用制限・予算も確認すること。
+
+## 4. プレイ方法とルール
+
+- プレイヤー名を入力して開始。初回無料10連で10体を召喚する。最初の5体は自動編成。
+- BOX上限50体。上限に達した状態で生成した個体は、一時的な未確定枠として扱う。入手した個体を破棄するか、BOX内の1体を削除して入れ替える。10連で複数超過した場合は1体ずつ解決する。
+- 個体を自由に削除可能。編成中の個体を削除した場合は編成からも除外。削除は取り消し不可。
+- パーティーは1〜5体。同名の異なる個体も編成できる。
+- 対戦は全員参加のターン制。各ラウンド開始時にSPDの高い順で行動順を決定。同値ならランダム。速度変化は次ラウンドの順序に反映。
+- 自分のモンスターのターンに技を選び、単体技は対象を選択して「行動決定」。
+- 通常攻撃は全モンスター共通（ATK 100%）。対象の弱点属性を持つ場合、ダメージ1.5倍。
+- 毒、行動不能、バリア、回復、復活、ATK/SPD上昇、吸収、味方とのシナジーなどを実装。技ごとにクールダウンあり。
+- 味方全滅または降参で敗北。相手全滅で勝利。100ラウンドを超える場合は引き分け（膠着対策）。
+- 行動制限時間35秒。時間切れはCPUが自動選択。オンラインの長時間切断は敗北。
+- ランダムボス戦は持続的な挑戦が可能。勝利でチケット+3。敗北のペナルティなし。ボスには特別なHP/ATK補正。
+- CPU対戦は練習用。報酬なし。
+- オンラインはランダムマッチングと6桁英数字のルームコードを実装。勝利報酬は設けず、勝利回数を保存。
+- ルームは10分、ランダムマッチングは2分で期限切れ。複数ブラウザの独立したプロフィールで対戦すること。
+
+## 5. セーブデータ・無料Renderの注意
+
+プレイヤーデータはサーバー内の DATA_DIR/arena.json に保存します。
+接続キーはブラウザのlocalStorageに保存されるため、別のブラウザや端末では別プレイヤーになります。
+Render Free はスリープ・再起動・再デプロイでローカルファイルが失われる場合があります。
+
+- SAVE_SECRET を有効にすると、サーバーが署名した復元用データを同じブラウザ内にも保存し、サーバー側データがなくなった際に復元を試みる。
+- 復元には同じブラウザ・同じURL・同じSAVE_SECRETが必要。ブラウザデータ削除やシークレットモード終了、SECRET変更では復元できない。
+- 既存のサーバー上のデータを古いバックアップで上書きすることは禁止されているが、サーバー全消失時の古い正規バックアップの再利用を完全に禁止する仕組みではない。
+- 対戦中の状態やマッチングはメモリ上にあり、サービス再起動で消える。ボス戦中の再起動には報酬なし。
+- 公開運用や対戦戦績を確実に保護する場合は、Renderの有料永続ディスクを1インスタンスにマウントし DATA_DIR を指定する。Free のままでは本格運用向け永続性は保証されない。
+- 本版はゲストプロフィール方式、単一サーバー・小規模向け。正式なログイン、複数インスタンス構成、強力な不正対策は将来の拡張項目。
+
+## 6. ローカル起動
+
+Node.js 24 系を用意して、解凍フォルダ内で次を実行する。
+
+```bash
 npm ci
 npm start
 ```
 
-ブラウザで http://localhost:3000 を開きます。HTMLファイルを直接開くのではなく、Node.jsを起動してアクセスしてください。
+http://localhost:3000 を開く。
+AI生成とセーブ復元を使う場合は .env.example を .env にコピーし、自分のキー等を設定する。
+オンライン対戦は通常ブラウザと別ブラウザプロファイル（またはシークレットウィンドウ）を使用し、別の召喚士で試す。
 
-## GitHub に登録
+## 7. ファイル構成
 
-1. ZIPを展開し、GitHubで新しいリポジトリを作成します。
-2. 展開した `life-journey` フォルダの**中身**をリポジトリのルートに登録します。`public/` と `test/` の階層は保持してください。
-3. `package.json`、`package-lock.json`、`server.js`、`game.js`、`render.yaml`、`README.md`、`.gitignore` も含めます。`node_modules/` や説明書PDFは不要です。
-
-## Render に公開
-
-1. https://dashboard.render.com/ で New → Web Service を選択し、GitHubリポジトリを接続します。
-2. Branch は main（実際のブランチ名に合わせる）、Root Directory は空欄、Language/Runtime は Node を選びます。
-3. Build Command: `npm ci`、Start Command: `npm start`、Instance Type: Free（利用可能な場合）。
-4. Health Check Path は `/health`。環境変数は必須ではありません。サーバーは Render の `PORT` を使用します。
-5. Deploy 完了後、表示された onrender.com のURLを参加者に共有してください。
-
-`render.yaml` も同梱しているので、Blueprint からの作成も可能です。通常の Web Service 手動設定と Blueprint のどちらか一方で設定してください。Static Site ではサーバー機能が動かないため Web Service を使用してください。
-
-## プレイ手順
-
-- ホストがルーム作成 → 6桁のルーム番号を共有 → 他の参加者がルーム参加 → 2人以上でホストが開始。
-- 同じ画面で遊ぶ場合は「同じ画面」を選び、人数・名前を入力して開始。
-- 順番はサーバーでランダムに決定。初回に進路・自動車保険を選択し、ルーレットを回します。
-- ゲーム中は画面上の「遊び方」からルールを参照できます。全員がゴールまたは開拓地に到着すると、総資産のランキングが表示されます。
-
-## スマートフォン・クロスプレイ（v1.1）
-
-- PCとスマートフォンは同じURL・同じオンラインルームを使用します。専用アプリ、別サーバー、追加設定は不要です。
-- スマートフォンは画面幅・タッチ入力に応じて専用UIに自動切替。下部の「プレイ」「マップ」「資産」「履歴」で移動できます。
-- プレイ画面に現在の番、自分の所持金、現在地、最新イベント、大きな操作ボタンを表示。自分の番や選択イベント、結果発表時はプレイ画面へ切り替わります。
-- マップのマスをタップすると説明と現在いるプレイヤーを確認できます。画面下部は端末のセーフエリアに配慮しています。
-- ホストは待機室で「招待リンクを共有」を選べます。スマートフォンの共有機能（対応ブラウザのみ）、またはコピーを使います。招待リンクでは参加画面とルーム番号が設定されます。
-- 端末の画面を閉じたり他アプリへ移動した後、同じタブに戻ると状態取得を再試行します。ルームがサーバーに残っている場合のみ再読み込みで復帰できます。
-- 推奨：最新のSafari、Chrome、Edge。実機・Render環境の検証は別途必要です。
-
-既存リポジトリの更新時は `public/index.html`、`public/app.js`、`server.js`、`README.md`、`test/server.test.js` を上書きし、`public/mobile.css` と `test/mobile.test.js` を追加してください。Render設定はそのままです。
-
-## 構成
-
-```
-life-journey/
-├── server.js          HTTP API、ルーム、参加権限、状態同期
-├── game.js            盤面・イベント・ゲームルール・資産計算
-├── package.json
-├── package-lock.json
-├── render.yaml        Render公開設定
-├── .gitignore
-├── README.md
-├── public/
-│   ├── index.html     タイトル・待機・ゲーム画面
-│   ├── style.css      デザイン・レスポンシブ対応
-│   ├── mobile.css     スマホ専用UI・タッチ操作向けスタイル
-│   └── app.js         ブラウザ操作・表示・約1.1秒間隔の状態取得
-└── test/
-    ├── game.test.js   ルール・100回の完走試験
-    ├── server.test.js ルーム参加・同期・操作権限テスト
-    └── mobile.test.js スマホ用画面の静的検査
+```text
+server.js             HTTPサーバー・API・対戦ルーム・報酬処理
+lib/
+  generator.js        AI/ローカルのモンスター生成と検証
+  battle.js           戦闘エンジン・CPU判断・戦闘ビュー
+  store.js            セーブ管理・署名付き復元
+public/
+  index.html          ページ本体
+  style.css           タイピングゲームを参考にしたUI
+  app.js              UI・イベント・通信
+  art/0〜7.webp        オリジナルモンスターの種族別画像
+test/                 単体テスト・API統合テスト・UIテンプレートテスト
+render.yaml           Render Blueprint
+package.json          起動・テスト設定
+package-lock.json     npmのロックファイル
+.env.example          環境変数のサンプル
+.gitignore            秘密情報・セーブなどの除外
 ```
 
-## 取扱説明書との関係・変更点
+## 8. テスト
 
-提供された取扱説明書のベーシックステージの仕組みを参考にした非公式の独自ゲームです。初期資金 $5,000、1〜10のルーレット、通過マス、強制停止、ビジネス／専門、職業・昇進、保険、株、家、家族、決算、開拓地、着順賞金、総資産計算などを実装しています。実物の盤面の全マス・全職業・全カードの情報は説明書だけでは確定できないため、盤面42マス、イベント、カード名称・価格・条件の一部は独自設定です。分岐は同じ進行番号に別のマスを割り当てる方式です。お宝チャレンジのじゃんけんはサーバー抽選に変更し、追加4エリアは未実装です。ロゴ、原版イラスト、説明書そのものは収録していません。製品の正式なデジタル版ではありません。
-
-## 制約
-
-- ルームはサーバーのメモリに保存。再起動・再デプロイ・無料サービスのスリープで消えます。ブラウザを同一タブで再読み込みした場合はサーバーにルームが残っていれば復帰可能です。
-- プレイ中に参加者が退出すると進行が止まる場合があります。途中参加・CPU代行・永続保存・アカウント機能は未実装です。
-- ルームは6時間アクセスがないと削除されます。単一インスタンスで動かしてください。
-- Render Freeの休止、利用量などの制限は公式 https://render.com/docs/free を確認してください。
-
-## テスト
-
-```sh
+```bash
 npm test
 ```
 
-ゲームエンジン、100回のランダム対戦、PC・スマホのUser-Agentを使ったオンライン参加・同期、権限・古い操作の拒否、スマホUIの静的検査を行います。ブラウザ実機の画面・タッチ操作を保証するテストではありません。
+正常系・異常系を含む自動テスト7件：
+初回10連、50体上限・入れ替え、2ユーザーのランダム対戦/ルーム対戦、行動権限、二重行動、ボス撃破報酬3枚、同名ステータス固定、SPD順、シナジー、弱点、CPU戦、署名付き復元、画面テンプレートを検証。
 
+AI APIの実際の呼び出しはAPIキー未設定のため未確認。実ブラウザによる最終描画とRender実環境でのデプロイはこの作業環境では未検証。公開前に2端末での試遊を推奨。
 
-## ボードゲーム風UI（更新版）
+## 参考・公式ドキュメント
 
-- `public/board.js`：42マスの曲がりくねった道路、オリジナルのSVG風景、車のコマ、移動アニメーション、盤面内ルーレット、拡大縮小・現在地追従。
-- `public/board.css`：盤面のデザインとスマホ対応。
-- スマホでは「マップ」を選び、スワイプ、2本指ピンチ、＋／−、全体、現在地ボタンで操作します。マスをタップすると詳細が開きます。
-- 盤面のルーレットとプレイ画面のルーレットは同じサーバー側の操作を実行します。
-- ゲームのルール、コース分岐の処理、ルーム通信は従来のまま。分岐は同じ番号のマス内容の切り替えで表現しており、物理的に別の道路にはなっていません。公式画像・ロゴは同梱していません。
-- GitHubへはZIP内の全ファイルを上書きしてください。特に `server.js` の更新が必要です（新しいCSS/JSを配信するため）。Renderの設定変更は不要です。
-- テスト: `npm test`。別途、PC・スマホ相当のChromium画面でサンプルゲーム状態を読み込み、42マス、車のコマ、マップ全体表示、現在地拡大、マス詳細を確認しました。直接のブラウザ通信は検証環境の制限で未確認です。サーバーAPIのクロスプレイは自動テストで確認しています。iPhone/Android実機でのピンチ操作とRender公開後の動作は要確認です。
+- Render: https://render.com/docs/web-services
+- Render Free: https://render.com/docs/free
+- Render Blueprint: https://render.com/docs/blueprint-spec
+- OpenAI API: https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat
+
+## 画像アセット
+
+public/art/0.webp〜7.webp。組み込み画像生成機能による1枚の8タイルアトラスから切り出した、オリジナルの種族別ファンタジーイラスト。
+生成プロンプト：Create a single finished horizontal fantasy monster game portrait atlas, 4 columns by 2 rows, eight evenly sized square tiles in a perfectly aligned edge-to-edge grid, no borders, no text or letters. Each tile is a separate original stylized painted creature portrait, consistent premium collectible game illustration, dramatic but colorful, creature head and upper body clearly centered with breathing room. Exact tile order: row 1 fierce fire dragon in ember red, ice wolf in azure snow, electric feathered griffin in golden thunder, moss stone golem in jade forest; row 2 mysterious purple spectral raven, elegant enchanted flower fairy, mechanical bronze armored knight beast, deep sea serpent in indigo. No overlapping across tile boundaries; even tile dimensions, no empty margin. Bold clean silhouettes, saturated palettes, readable at very small card size, painterly fantasy concept art. This is a single sprite atlas for an original monster battle game.
