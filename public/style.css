@@ -46,3 +46,47 @@
 .skill-button small{line-height:1.5;overflow-wrap:anywhere}
 .backup-warning{margin-bottom:15px;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .backup-warning .btn{margin-left:auto}
+
+/* Ver.3.1 Dungeon / inventory */
+.home-bottom .mode-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.dungeon-lobby{grid-template-columns:repeat(4,minmax(0,1fr))}
+.dungeon-mode,.dungeon-tile{background:linear-gradient(135deg,#f3e4bb,#e8cfec)}
+.dungeon-hero{display:grid;grid-template-columns:minmax(0,1fr) 34%;gap:20px;background:#242e54;color:#fbf4de;overflow:hidden;padding:22px}
+.dungeon-hero-copy{display:flex;flex-direction:column;align-items:flex-start;gap:10px;justify-content:center}
+.dungeon-hero h2{font:italic 900 clamp(38px,5vw,68px) Arial,sans-serif;color:#f5df99;letter-spacing:-.03em}
+.dungeon-hero img{width:100%;height:225px;object-fit:cover;border:2px solid #e2c47b;border-radius:10px}
+.phase-track{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:15px 0}
+.phase-tile{border:2px solid var(--navy);border-radius:10px;background:#e1e2d9;text-align:center;display:grid;gap:6px;padding:12px;box-shadow:2px 3px var(--navy)}
+.phase-tile strong{font-size:26px}.phase-tile small,.phase-tile span{font-size:11px;font-weight:800}
+.phase-tile.current{background:#f5df99;outline:3px solid #e4b242}
+.phase-tile.cleared{background:#b6e6d4}
+.dungeon-panels{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+.dungeon-panels .panel{display:flex;flex-direction:column;gap:14px}
+.dungeon-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.dungeon-stats div{display:grid;gap:6px;text-align:center;padding:10px;border:1px solid #c5c5b6;border-radius:9px;background:#f5efd9}
+.dungeon-stats strong{font-size:25px}.dungeon-stats small{font-size:11px}
+.last-reward{display:flex;gap:12px;align-items:center;background:#f5df99;border:2px solid var(--navy);border-radius:9px;padding:12px}
+.last-reward span{font-size:32px}.last-reward div{display:grid;gap:4px}
+.reward-probs{display:grid;gap:7px}.reward-probs>div{display:grid;grid-template-columns:14px 1fr auto;align-items:center;gap:10px;font-size:13px;padding-bottom:6px;border-bottom:1px solid #dcd6c4}
+.reward-dot{display:block;width:12px;height:12px;border-radius:50%;border:1px solid var(--navy)}
+.inventory-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.inventory-card{display:flex;flex-direction:column;gap:12px;min-width:0}.inventory-card p{flex:1;color:#45536a;font-size:13px;line-height:1.65}
+.item-icon{display:grid;place-items:center;width:64px;height:64px;font-size:35px;border:2px solid var(--navy);border-radius:12px;background:#f5df99}
+.item-selection{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#d2eee2;margin-bottom:12px}
+.item-selection p{font-size:13px;margin-top:5px}
+.roulette-wrap{display:grid;justify-items:center;text-align:center;gap:16px}
+.roulette-stage{position:relative;width:260px;height:260px;margin:8px auto 0}
+.roulette-pointer{position:absolute;z-index:2;left:50%;top:-9px;transform:translateX(-50%);width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-top:29px solid #172744;filter:drop-shadow(0 2px 0 #f5df99)}
+.roulette-wheel{width:100%;height:100%;border-radius:50%;background:var(--wheel);border:8px solid var(--navy);box-shadow:0 0 0 4px #e1be76,0 7px 0 #14243f;display:grid;place-items:center;transform:rotate(var(--stop))}
+.roulette-wheel.spinning{animation:dungeon-spin 2.65s cubic-bezier(.1,.48,.13,1) forwards}
+.roulette-hub{height:71px;width:71px;border-radius:50%;border:3px solid var(--navy);background:#fff7dc;display:grid;place-items:center;font-size:34px}
+@keyframes dungeon-spin{from{transform:rotate(0deg)}to{transform:rotate(var(--stop))}}
+.roulette-prize{display:flex;align-items:center;justify-content:center;gap:12px;border:2px solid var(--navy);border-radius:12px;padding:15px;width:100%;background:#d6efe2}
+.roulette-prize.jackpot{background:#f5df99;box-shadow:0 0 25px #f5c24388}
+.roulette-prize>span{font-size:38px}.roulette-prize small{font-weight:900}.roulette-prize h2{font-size:24px}
+@media(max-width:1150px){.dungeon-lobby{grid-template-columns:repeat(2,minmax(0,1fr))}.inventory-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(prefers-reduced-motion:reduce){.roulette-wheel.spinning{animation-duration:.1s}}
+.roulette-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 12px;font-size:11px;color:#384960}
+.roulette-legend span{display:inline-flex;align-items:center;gap:4px}
+.roulette-legend i{width:10px;height:10px;display:inline-block;border-radius:2px;border:1px solid var(--navy)}
+.item-selection .text-input,.form select.text-input{max-width:100%;min-width:0}

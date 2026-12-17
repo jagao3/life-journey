@@ -8,6 +8,7 @@ import {pipeline} from 'node:stream/promises';
 import {Store,publicUser,BOX_LIMIT} from './lib/store.js';
 import {generate,procedural,clean,catalogPreview} from './lib/generator.js';
 import {createBattle,battleView,act,autoAct,finish} from './lib/battle.js';
+import {ITEMS,REWARD_SLOTS,initProgress,newDungeon,dungeonEnemies,settleDungeon,applyItem} from './lib/dungeon.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url)), store=new Store();
 const matches=new Map(),active=new Map(),locks=new Set(),rooms=new Map(),queue=new Map(),seen=new Map(),rates=new Map(),guestRates=new Map(),cpuDue=new Map();
@@ -23,9 +24,15 @@ function removeWait(u){queue.delete(u.id);for(const [code,r] of rooms)if(r.user.
 function state(u,token){
   u=store.byId(u.id);
   if(u.pending.length&&u.boxCount<BOX_LIMIT&&!locks.has(u.id)&&current(u)?.status!=='active'){store.tx(()=>{flushPending(u);store.save(u);});}
+  const b=current(u);
+  if(u.dungeon?.status==='fighting'&&(!b||b.id!==u.dungeon.attemptId)){
+    // Server restarts cannot preserve in-memory battles. Replay the unfinished floor,
+    // never reset cleared floors or award a reward for the interrupted attempt.
+    u.dungeon.status='ready';u.dungeon.attemptId=null;u.dungeon.interrupted=true;store.save(u);
+  }
   const backup=store.backup(token);
-  const b=current(u);const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'3.0',catalogCount:catalog.length,backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
+  const room=[...rooms].find(([,r])=>r.user.id===u.id);
+  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'3.1',catalogCount:catalog.length,itemCatalog:ITEMS,rewardSlots:REWARD_SLOTS,backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
 }
 const getTeam=u=>store.team(u);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
@@ -41,6 +48,7 @@ function settle(b){
   for(let i=0;i<b.players.length;i++){
     const uid=b.players[i];if(!uid)continue;
     const u=store.byId(uid);if(!u)continue;
+    if(b.mode==='dungeon'){settleDungeon(u,b);store.save(u);continue;}
     if(b.winner===null)u.stats.draws++;
     else if(b.winner===i){
       if(b.mode==='boss'){u.tickets+=3;u.stats.bossWins++;}
@@ -116,7 +124,7 @@ const server=http.createServer(async(req,res)=>{
       if(locks.has(u.id))throw fail('生成中のため保存できません。完了後に再度お試しください',409);
       const b=current(u);if(b)settle(b);
       const backup=store.backup(token);
-      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'3.0.0',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
+      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'3.1.0',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
     }
     if(req.method==='GET'&&p==='/api/transfer/download'){
       if((process.env.SAVE_SECRET||'').length<32)throw fail('SAVE_SECRETを設定してください');
@@ -162,10 +170,34 @@ const server=http.createServer(async(req,res)=>{
       if(!Array.isArray(d.ids)||d.ids.length>5||new Set(d.ids).size!==d.ids.length||d.ids.some(id=>!store.get(u,id)))throw fail('編成できないモンスターが含まれています');
       if(u.pending.length)throw fail('先にBOXを整理してください');u.party=d.ids;store.save(u);
     }
+    else if(p==='/api/item/use'){
+      assertIdle(u);if(u.pending.length)throw fail('先にBOXを整理してください');removeWait(u);
+      let result;try{store.tx(()=>{result=applyItem(store,u,d);store.save(u);});}catch(e){throw fail(e.message);}
+      return send(res,200,{...state(u,token),itemResult:result});
+    }
+    else if(p==='/api/dungeon/retire'){
+      assertIdle(u);if(u.dungeon?.status==='ready'||u.dungeon?.status==='fighting'){
+        u.dungeon.status='retired';u.dungeon.attemptId=null;u.dungeon.ended=Date.now();u.dungeon.interrupted=false;store.save(u);
+      }
+      if(current(u)?.mode==='dungeon')active.delete(u.id);
+    }
     else if(p==='/api/start'){
       assertIdle(u);const team=ensureParty(u);removeWait(u);
-      if(!['boss','cpu'].includes(d.mode))throw fail('対戦モードが不正です');
+      if(!['boss','cpu','dungeon'].includes(d.mode))throw fail('対戦モードが不正です');
       locks.add(u.id);try{
+        if(d.mode==='dungeon'){
+          initProgress(u);
+          const continuing=u.dungeon&&['ready','fighting'].includes(u.dungeon.status);
+          const dungeon=continuing?u.dungeon:newDungeon();
+          const enemies=await dungeonEnemies(dungeon.phase);
+          u=store.byId(u.id);
+          const b=createBattle({mode:'dungeon',players:[u.id,null],teams:[team,enemies],names:[u.name,'異界の迷宮 PHASE '+dungeon.phase]});
+          b.dungeonRunId=dungeon.id;b.dungeonPhase=dungeon.phase;
+          dungeon.status='fighting';dungeon.attemptId=b.id;dungeon.interrupted=false;
+          u.dungeon=dungeon;if(!continuing)u.dungeonStats.runs++;
+          store.tx(()=>store.save(u));registerBattle(b);
+          return send(res,200,state(u,token));
+        }
         const n=d.mode==='boss'?Math.min(3,Math.max(1,Math.ceil(team.length/2))):team.length;
         const enemies=await generate(n,store.canUseAI());
         if(d.mode==='boss'){
@@ -224,7 +256,7 @@ setInterval(()=>{
           else if(now>=old.at)autoAct(b,side);
         } else if(now>=b.deadline){b.logs.push('行動時間切れ：自動行動');autoAct(b,side);}
         settle(b);
-      }catch(e){console.error('Battle tick:',e);finish(b,null,'処理エラー');settle(b);}
+      }catch(e){console.error('Battle tick:',e);finish(b,null,'処理エラー');if(b.mode==='dungeon'){const u=store.byId(b.players[0]);if(u?.dungeon?.attemptId===b.id){u.dungeon.status='ready';u.dungeon.attemptId=null;u.dungeon.interrupted=true;store.save(u);}b.rewarded=true;}else settle(b);}
     }
     else if(now-b.lastUpdate>1800000){matches.delete(b.id);for(const id of b.players)if(active.get(id)===b.id)active.delete(id);}
   }

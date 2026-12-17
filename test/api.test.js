@@ -19,7 +19,7 @@ test('API: 初回10連・上限200000・削除・オンライン対戦・ボス�
  const oldId='00000000-0000-4000-8000-000000000000';
  db.tx(()=>{
    db.add(strong.user,superMon);strong.user.party=[superMon.id];db.save(strong.user);
-   full.user.initial=false;full.user.tickets=2;
+   full.user.initial=false;full.user.tickets=2;full.user.inventory.clone=2;
    for(let i=0;i<BOX_LIMIT;i++)db.add(full.user,{...sample,id:'00000000-0000-4000-8000-'+i.toString(16).padStart(12,'0')});
    full.user.party=[oldId];db.save(full.user);
    cross.user.initial=false;cross.user.tickets=1;
@@ -51,6 +51,10 @@ test('API: 初回10連・上限200000・削除・オンライン対戦・ボス�
   f=(await req('discard',full.token,{id:oldId})).data;assert.equal(f.user.boxCount,BOX_LIMIT);assert.ok(!f.user.party.includes(oldId));assert.equal(f.user.pending.length,0);
   const newest=(await req('box?page=1',full.token)).data;assert.equal(newest.items[0].id,newId);
   f=(await req('delete',full.token,{id:newId})).data;assert.equal(f.user.boxCount,BOX_LIMIT-1);
+  const copyId=pg.items[0].id;
+  let copy=await req('item/use',full.token,{item:'clone',id:copyId});assert.equal(copy.status,200);assert.equal(copy.data.user.boxCount,BOX_LIMIT);
+  copy=await req('item/use',full.token,{item:'clone',id:copyId});assert.equal(copy.status,200);assert.equal(copy.data.user.boxCount,BOX_LIMIT);assert.equal(copy.data.user.pending.length,1);
+  const discarded=await req('discard',full.token,{id:copy.data.user.pending[0].id});assert.equal(discarded.data.user.boxCount,BOX_LIMIT);assert.equal(discarded.data.user.pending.length,0);
   const q=(await req('queue',newA.token,{})).data;assert.equal(q.queue,true);
   const matched=(await req('queue',newB.token,{})).data;assert.equal(matched.battleStatus,'active');
   const ba=(await req('battle',newA.token)).data.battle,bb=(await req('battle',newB.token)).data.battle;assert.equal(ba.id,bb.id);assert.notEqual(ba.self,bb.self);
