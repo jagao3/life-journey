@@ -9,7 +9,7 @@ import {Readable} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {Store,BOX_LIMIT} from '../lib/store.js';
 import {normalizeMonster,procedural} from '../lib/generator.js';
-import {ITEMS,REWARD_SLOTS,rollReward,newDungeon,phaseInfo,dungeonEnemies,settleDungeon,applyItem} from '../lib/dungeon.js';
+import {ITEMS,REWARD_SLOTS,rollReward,newDungeon,phaseInfo,boostDungeonEnemy,dungeonEnemies,settleDungeon,applyItem} from '../lib/dungeon.js';
 
 test('全抽選点10,000個：大当たり3%・通常42%・アイテム55%、大当たり401整数の均等抽選範囲',()=>{
  const freq={};
@@ -39,13 +39,30 @@ test('全抽選点10,000個：大当たり3%・通常42%・アイテム55%、大
  const expected=REWARD_SLOTS.filter(r=>Number.isInteger(r.min)).reduce((n,r)=>n+r.weight/10000*(r.min+r.max)/2,0);
  assert.ok(Math.abs(expected-12.905)<1e-10);
 });
-test('敵が1〜5体で生成され、5フェーズごとに階層主が強化される',async()=>{
+test('序盤3〜4体、フェーズ5以降5体、5フェーズごとに階層主',async()=>{
  for(const phase of [1,2,5,8,10,50,200]){
   const info=phaseInfo(phase),enemies=await dungeonEnemies(phase);
   assert.ok(enemies.length>=info.minEnemies&&enemies.length<=info.maxEnemies&&enemies.length<=5);
   assert.equal(Boolean(enemies[0].boss),phase%5===0);
   assert.ok(enemies.every(m=>m.skills.some(s=>s.type==='combo')&&m.hp>=1&&m.atk>=1));
  }assert.ok(phaseInfo(8).hpScale>phaseInfo(1).hpScale);
+});
+test('ダンジョン専用強化：敵のHP/ATK/SPD・階層主・深層の上限、元個体を変更しない',()=>{
+ const fixture={name:'試験',hp:200,atk:50,spd:100,skills:[{name:'試験技'}]};
+ const p1=phaseInfo(1),p5=phaseInfo(5),p10=phaseInfo(10),end=phaseInfo(1000);
+ assert.deepEqual([p1.minEnemies,p1.maxEnemies],[3,4]);
+ assert.deepEqual([phaseInfo(3).minEnemies,phaseInfo(3).maxEnemies],[4,5]);
+ assert.deepEqual([p5.minEnemies,p5.maxEnemies],[5,5]);
+ assert.deepEqual([p1.hpScale,p1.atkScale,p1.spdScale],[2,1.5,1.1]);
+ const first=boostDungeonEnemy(fixture,p1);
+ assert.deepEqual([first.hp,first.atk,first.spd],[400,75,110]);
+ const normal=boostDungeonEnemy(fixture,p5),boss=boostDungeonEnemy(fixture,p5,true);
+ assert.deepEqual([normal.hp,normal.atk,normal.spd],[760,111,126]);
+ assert.deepEqual([boss.hp,boss.atk,boss.spd],[1520,178,151]);
+ assert.equal(boss.name,'階層主：試験');assert.equal(boss.boss,true);assert.equal(normal.boss,undefined);
+ assert.ok(p10.hpScale>p5.hpScale&&p10.atkScale>p5.atkScale&&p10.spdScale>p5.spdScale);
+ assert.deepEqual([end.hpScale,end.atkScale,end.spdScale],[35,15,2.8]);
+ assert.deepEqual([fixture.hp,fixture.atk,fixture.spd],[200,50,100]);assert.deepEqual(boss.skills,fixture.skills);
 });
 test('フェーズの報酬は一回だけ付与され、敗北や再送では報酬を追加しない',()=>{
  const u={tickets:0},d=newDungeon();u.dungeon=d;d.status='fighting';d.attemptId='first';

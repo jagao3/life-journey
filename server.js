@@ -32,7 +32,7 @@ function state(u,token){
   }
   const backup=store.backup(token);
   const room=[...rooms].find(([,r])=>r.user.id===u.id);
-  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'3.1.2',catalogCount:catalog.length,itemCatalog:ITEMS,rewardSlots:REWARD_SLOTS,backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
+  return {user:publicUser(u,store),backup,autoBackupAvailable:Boolean(backup),match:b?.id||null,battleStatus:b?.status||null,queue:queue.has(u.id),room:room?.[0]||null,aiEnabled:Boolean(process.env.OPENAI_API_KEY),version:'3.1.3',catalogCount:catalog.length,itemCatalog:ITEMS,rewardSlots:REWARD_SLOTS,backupEnabled:(process.env.SAVE_SECRET||'').length>=32};
 }
 const getTeam=u=>store.team(u);
 function ensureParty(u){if(u.pending.length)throw fail('BOX整理を先に完了してください');const team=getTeam(u);if(!team.length)throw fail('パーティーに1体以上編成してください');return team;}
@@ -124,7 +124,7 @@ const server=http.createServer(async(req,res)=>{
       if(locks.has(u.id))throw fail('生成中のため保存できません。完了後に再度お試しください',409);
       const b=current(u);if(b)settle(b);
       const backup=store.backup(token);
-      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'3.1.2',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
+      return send(res,200,{format:'monster-forge-transfer-v1',gameVersion:'3.1.3',token,backup,large:(process.env.SAVE_SECRET||'').length>=32&&!backup,exportedAt:new Date().toISOString(),playerName:u.name});
     }
     if(req.method==='GET'&&p==='/api/transfer/download'){
       if((process.env.SAVE_SECRET||'').length<32)throw fail('SAVE_SECRETを設定してください');
