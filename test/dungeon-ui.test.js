@@ -19,6 +19,26 @@ test('ダンジョン・アイテム・実際の報酬ルーレット画面の�
  assert.match(nodes['#app'].innerHTML,/対象にする/);assert.match(nodes['#modal-root'].innerHTML,/交換先を選ぶ/);
  vm.runInContext('showDungeonReward(state.user.dungeon.lastReward)',ctx);
  assert.match(nodes['#modal-root'].innerHTML,/roulette-wheel spinning/);assert.match(nodes['#modal-root'].innerHTML,/報酬ルーレット回転中/);
+ assert.match(nodes['#modal-root'].innerHTML,/演出をスキップ/);
+ assert.equal((nodes['#modal-root'].innerHTML.match(/data-wheel-key=/g)||[]).length,11);
+ assert.doesNotMatch(nodes['#modal-root'].innerHTML,/wheel-sector[^"]* chosen/);
+ assert.match(nodes['#modal-root'].innerHTML,/マスは演出用の等分表示/);
  timers.at(-1)();assert.match(nodes['#modal-root'].innerHTML,/JACKPOT!/);assert.match(nodes['#modal-root'].innerHTML,/455枚のチケット/);assert.match(nodes['#modal-root'].innerHTML,/次のフェーズへ/);
+ assert.match(nodes['#modal-root'].innerHTML,/wheel-sector chosen gold-sector/);
  const prior=nodes['#modal-root'].innerHTML;vm.runInContext('showDungeonReward(state.user.dungeon.lastReward)',ctx);assert.equal(nodes['#modal-root'].innerHTML,prior);
+ // All winning sectors must stop under the twelve-o'clock pointer and show real odds.
+ for(const slot of REWARD_SLOTS){
+  ctx.reward={id:'test-'+slot.key,phase:7,key:slot.key,...(slot.min?{kind:'tickets',amount:slot.min}:{kind:'item',item:slot.key,amount:1})};
+  const wheel=vm.runInContext('wheelMarkup(reward,false)',ctx);
+  const chosen=wheel.match(/class="wheel-sector[^"]* chosen[^"]*" style="[^"]*--angle:([\d.]+)deg" data-wheel-key="([^"]+)"/);
+  const rotation=Number(wheel.match(/--stop:([\d.]+)deg/)[1]);
+  assert.ok(chosen,slot.key);assert.equal(chosen[2],slot.key);
+  assert.ok(Math.abs((Number(chosen[1])+rotation)%360)<1e-8||Math.abs((Number(chosen[1])+rotation)%360-360)<1e-8);
+  vm.runInContext('showDungeonReward(reward);rewardReveal()',ctx);
+  assert.match(nodes['#modal-root'].innerHTML,new RegExp('当選確率 '+slot.weight/100+'%'));
+  const after=nodes['#modal-root'].innerHTML;timers.at(-1)();assert.equal(nodes['#modal-root'].innerHTML,after);
+ }
+ // Old saved reward key still maps to the appropriate displayed tier.
+ ctx.reward={kind:'tickets',key:'tickets',amount:95};
+ assert.equal(vm.runInContext('wheelRewardSlot(reward).key',ctx),'tickets_rare');
 });
