@@ -11,7 +11,7 @@ import {Store,BOX_LIMIT} from '../lib/store.js';
 import {normalizeMonster,procedural} from '../lib/generator.js';
 import {ITEMS,REWARD_SLOTS,rollReward,newDungeon,phaseInfo,dungeonEnemies,settleDungeon,applyItem} from '../lib/dungeon.js';
 
-test('全抽選点10,000個：大当たり3%・通常67%・アイテム30%、大当たり401整数の均等抽選範囲',()=>{
+test('全抽選点10,000個：大当たり3%・通常42%・アイテム55%、大当たり401整数の均等抽選範囲',()=>{
  const freq={};
  for(let n=0;n<10000;n++){
   let count=0;const r=rollReward((min,max)=>count++===0?n:min);
@@ -19,14 +19,25 @@ test('全抽選点10,000個：大当たり3%・通常67%・アイテム30%、大
   if(r.kind==='tickets')assert.ok(r.amount>=1&&r.amount<=500);
  }
  for(const slot of REWARD_SLOTS)assert.equal(freq[slot.key],slot.weight,slot.key);
- assert.equal(freq.jackpot,300);assert.equal(freq.tickets,6700);
- assert.equal(Object.values(ITEMS).reduce((a,i)=>a+i.weight,0),3000);
+ assert.equal(freq.jackpot,300);assert.equal(freq.tickets,2700);assert.equal(freq.tickets_medium,1000);assert.equal(freq.tickets_large,400);assert.equal(freq.tickets_rare,100);
+ assert.equal(Object.values(ITEMS).reduce((a,i)=>a+i.weight,0),5500);
  const amounts=new Set();for(let amount=100;amount<=500;amount++){
   let count=0;const r=rollReward((min,max)=>{if(count++===0){assert.equal(min,0);assert.equal(max,10000);return 0;}assert.deepEqual([min,max],[100,501]);return amount;});amounts.add(r.amount);
  }
  assert.equal(amounts.size,401);
  const end=rollReward((min,max)=>max-1);assert.equal(end.key,'clone');
- const small=rollReward((min,max)=>min===0?300:max-1);assert.equal(small.amount,99);
+ let cursor=0;
+ for(const slot of REWARD_SLOTS){
+  if(Number.isInteger(slot.min)){
+   for(const amount of [slot.min,slot.max]){
+    let count=0;const r=rollReward((min,max)=>{if(count++===0)return cursor;assert.deepEqual([min,max],[slot.min,slot.max+1]);return amount;});
+    assert.equal(r.key,slot.key);assert.equal(r.amount,amount);
+   }
+  }
+  cursor+=slot.weight;
+ }
+ const expected=REWARD_SLOTS.filter(r=>Number.isInteger(r.min)).reduce((n,r)=>n+r.weight/10000*(r.min+r.max)/2,0);
+ assert.ok(Math.abs(expected-12.905)<1e-10);
 });
 test('敵が1〜5体で生成され、5フェーズごとに階層主が強化される',async()=>{
  for(const phase of [1,2,5,8,10,50,200]){
